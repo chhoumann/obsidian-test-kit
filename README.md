@@ -31,9 +31,10 @@ verified once, and shared.
 pnpm add -D obsidian-test-kit
 ```
 
-Requires Node.js 22 or newer. Peer dependencies: `vitest` (required) and
-`@testing-library/jest-dom` (optional - only needed if you use the
-`obsidian-test-kit/matchers` entry; jest-dom 7 also needs `@testing-library/dom`).
+Requires Node.js 22 or newer. The stub and setup entries have no runtime
+dependencies. Only `obsidian-test-kit/matchers` needs the optional peers.
+For Vitest 5, install `@testing-library/jest-dom@8` and `@testing-library/dom@10`
+alongside Vitest.
 
 ## Quickstart
 
@@ -59,13 +60,13 @@ import { defineConfig } from "vitest/config";
 import { fileURLToPath } from "node:url";
 
 export default defineConfig({
-  test: {
-    environment: "jsdom",
-    setupFiles: ["obsidian-test-kit/setup", "obsidian-test-kit/matchers"],
-    alias: {
-      obsidian: fileURLToPath(new URL("./tests/obsidian.ts", import.meta.url)),
-    },
-  },
+	test: {
+		environment: "jsdom",
+		setupFiles: ["obsidian-test-kit/setup", "obsidian-test-kit/matchers"],
+		alias: {
+			obsidian: fileURLToPath(new URL("./tests/obsidian.ts", import.meta.url)),
+		},
+	},
 });
 ```
 
@@ -77,13 +78,13 @@ import { defineConfig } from "vitest/config";
 import { fileURLToPath } from "node:url";
 
 export default defineConfig({
-  test: {
-    environment: "node",
-    // No setup/matchers: those need a DOM. The stub is import-safe without one.
-    alias: {
-      obsidian: fileURLToPath(new URL("./tests/obsidian.ts", import.meta.url)),
-    },
-  },
+	test: {
+		environment: "node",
+		// No setup/matchers: those need a DOM. The stub is import-safe without one.
+		alias: {
+			obsidian: fileURLToPath(new URL("./tests/obsidian.ts", import.meta.url)),
+		},
+	},
 });
 ```
 
@@ -93,15 +94,15 @@ only build nodes when you actually construct them.
 
 ## Entry points
 
-| Entry                          | Purpose                                                                 | Environment |
-| ------------------------------ | ----------------------------------------------------------------------- | ----------- |
-| `obsidian-test-kit/stub`       | The `obsidian` module stand-in. Pure named exports, DOM-free at import. | node + jsdom |
-| `obsidian-test-kit/setup`      | jsdom polyfills barrel (DOM helpers, moment, globals, WAAPI).           | jsdom       |
-| `obsidian-test-kit/setup/dom`  | Element-prototype helpers only (`createEl`, `addClass`, ...).           | jsdom       |
-| `obsidian-test-kit/setup/moment` | Installs the moment factory on `window.moment`.                       | jsdom       |
-| `obsidian-test-kit/setup/globals` | `activeWindow`/`activeDocument`, localStorage, IntersectionObserver. | jsdom       |
-| `obsidian-test-kit/setup/waapi` | `Element.prototype.animate` stub for Svelte transitions.               | jsdom       |
-| `obsidian-test-kit/matchers`   | Registers `@testing-library/jest-dom` matchers on `expect`.            | jsdom       |
+| Entry                             | Purpose                                                                 | Environment  |
+| --------------------------------- | ----------------------------------------------------------------------- | ------------ |
+| `obsidian-test-kit/stub`          | The `obsidian` module stand-in. Pure named exports, DOM-free at import. | node + jsdom |
+| `obsidian-test-kit/setup`         | jsdom polyfills barrel (DOM helpers, moment, globals, WAAPI).           | jsdom        |
+| `obsidian-test-kit/setup/dom`     | Element-prototype helpers only (`createEl`, `addClass`, ...).           | jsdom        |
+| `obsidian-test-kit/setup/moment`  | Installs the moment factory on `window.moment`.                         | jsdom        |
+| `obsidian-test-kit/setup/globals` | `activeWindow`/`activeDocument`, localStorage, IntersectionObserver.    | jsdom        |
+| `obsidian-test-kit/setup/waapi`   | `Element.prototype.animate` stub for Svelte transitions.                | jsdom        |
+| `obsidian-test-kit/matchers`      | Registers `@testing-library/jest-dom` matchers on `expect`.             | jsdom        |
 
 The default import (`obsidian-test-kit`) resolves to the stub as well.
 
@@ -128,11 +129,11 @@ export class MyPluginSpecificThing {}
 import { vi } from "vitest";
 
 vi.mock("obsidian", async () => {
-  const actual = await vi.importActual<typeof import("obsidian")>("obsidian");
-  return {
-    ...actual,
-    requestUrl: vi.fn(async () => ({ status: 200, json: { ok: true } })),
-  };
+	const actual = await vi.importActual<typeof import("obsidian")>("obsidian");
+	return {
+		...actual,
+		requestUrl: vi.fn(async () => ({ status: 200, json: { ok: true } })),
+	};
 });
 ```
 
@@ -142,8 +143,12 @@ vi.mock("obsidian", async () => {
 import { FuzzySuggestModal } from "obsidian";
 
 class FilePicker extends FuzzySuggestModal<string> {
-  getItems() { return ["a.md", "b.md"]; }
-  getItemText(item: string) { return item; }
+	getItems() {
+		return ["a.md", "b.md"];
+	}
+	getItemText(item: string) {
+		return item;
+	}
 }
 ```
 
@@ -156,13 +161,21 @@ helpers are pinned against golden values documenting real-app behaviour rather
 than compared to a live import.
 
 - **Faithful** (matches real Obsidian; golden-value tested): `normalizePath`,
-  `getFrontMatterInfo`, `getLinkpath`, `debounce` (+`.cancel()`), `setIcon`
-  (swap, not duplicate), `setTooltip`, `Notice`, `Modal` open/close lifecycle,
-  `TFile` path parsing, `requestUrl` response shape (`json` is a property).
+  `getFrontMatterInfo`, `getLinkpath`, `arrayBufferToBase64`, `setIcon`,
+  `setTooltip`, `Notice`, `Modal` open/close lifecycle and `TFile` path parsing.
+  `debounce` keeps the latest arguments and the original deadline unless
+  `resetTimer` is true. Chain calls with `.cancel()` or flush with `.run()`.
+  Awaited `requestUrl` responses expose a lazy `json` property. HTTP status
+  codes of 400 or higher reject unless you pass `throw: false`.
 - **Simplified** (enough for common cases, not spec-complete): `parseYaml`
   (flat scalars, inline arrays, block lists, quoted strings, numbers, booleans,
   null - not a full YAML parser); `moment` (a handful of tokens and chainable
   methods, UTC formatting); `MarkdownRenderer` (renders `**bold**` only).
+  `app.fileManager.processFrontMatter` commits synchronous edits in memory
+  by file path. A thrown error discards the edit. Read snapshots through
+  `app.metadataCache.getFileCache(file)` or `getCache(path)`. This does not
+  rewrite vault Markdown. Settings pages, groups, search fields and extra
+  buttons support DOM interaction without the app's settings navigation.
 - **Documented divergence**: `prepareFuzzySearch` is a **substring** matcher, not
   a subsequence fuzzy matcher, and always scores 0. `FuzzySuggestModal` ranks
   exact > prefix > substring, which is a coarse stand-in for the real fuzzy
@@ -176,8 +189,9 @@ real semantics in a live end-to-end test against Obsidian, not against this stub
 Issues and PRs welcome. Please keep the two invariants intact: the stub entry
 must stay import-safe without a DOM (no top-level `document`/`window` access, no
 `vi.*` usage), and every `setup/*` installer must stay guarded and idempotent.
-Add a test for any behaviour you change - `pnpm test` runs the jsdom and node
-projects, and `pnpm build` must stay clean.
+Add a test for any behaviour you change. Run `pnpm test` for the jsdom and node
+projects or `pnpm run release:check` for the full CI sequence, including a
+build and a separate consumer of the packed tarball.
 
 ## License
 

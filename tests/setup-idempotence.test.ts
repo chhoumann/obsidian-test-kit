@@ -14,9 +14,8 @@ describe("setup idempotence", () => {
 	});
 
 	it("re-running installers leaves a single working helper (no duplication)", async () => {
-		const { installDom, installGlobals, installMoment, installWaapi } = await import(
-			"../src/setup/index.js"
-		);
+		const { installDom, installGlobals, installMoment, installWaapi } =
+			await import("../src/setup/index.js");
 
 		installDom();
 		installDom();

@@ -34,6 +34,11 @@ updates:
     cooldown:
       default-days: 7
     ignore:
+      # Bump Vite+ together with its exact Vite alias and Vitest versions.
+      - dependency-name: vite-plus
+      - dependency-name: vite
+      - dependency-name: "@voidzero-dev/vite-plus-core"
+      - dependency-name: vitest
       # @types/node tracks the engines floor (Node 22), not the newest Node.
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
