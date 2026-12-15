@@ -94,7 +94,10 @@ function setText(this: Node, text: string): void {
 	this.textContent = text;
 }
 
-function setCssStyles(this: { style: CSSStyleDeclaration }, styles: Partial<CSSStyleDeclaration>): void {
+function setCssStyles(
+	this: { style: CSSStyleDeclaration },
+	styles: Partial<CSSStyleDeclaration>,
+): void {
 	Object.assign(this.style, styles);
 }
 

@@ -3,11 +3,11 @@
   "version": "0.2.0",
   "description": "Shared, tested Obsidian API stubs and jsdom setup for Vitest.",
   "keywords": [
+    "jsdom",
     "obsidian",
-    "vitest",
-    "testing",
     "stub",
-    "jsdom"
+    "testing",
+    "vitest"
   ],
   "homepage": "https://github.com/chhoumann/obsidian-test-kit#readme",
   "bugs": {
@@ -19,13 +19,13 @@
     "type": "git",
     "url": "git+https://github.com/chhoumann/obsidian-test-kit.git"
   },
+  "files": [
+    "dist"
+  ],
   "type": "module",
   "sideEffects": [
     "./dist/setup/*",
     "./dist/matchers.*"
-  ],
-  "files": [
-    "dist"
   ],
   "exports": {
     ".": {
@@ -63,16 +63,30 @@
     "./package.json": "./package.json"
   },
   "scripts": {
-    "build": "tsdown",
+    "build": "vp pack",
     "changeset": "changeset",
-    "dev": "tsdown --watch",
-    "typecheck": "tsc --noEmit",
-    "test": "vitest run",
-    "test:watch": "vitest",
-    "prepublishOnly": "tsdown",
+    "check": "vp check",
+    "dev": "vp pack --watch",
+    "prepublishOnly": "vp pack",
     "release": "npm stage publish --provenance",
-    "release:check": "pnpm run typecheck && pnpm run build && pnpm run test",
+    "release:check": "vp check && pnpm run typecheck && pnpm run test && pnpm run test:packed",
+    "test": "vp test run",
+    "test:packed": "pnpm run build && bash tests/packed.sh",
+    "test:watch": "vp test --watch",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.vite.json",
     "version-packages": "changeset version"
+  },
+  "devDependencies": {
+    "@changesets/cli": "^3.0.3",
+    "@testing-library/dom": "^10.4.2",
+    "@testing-library/jest-dom": "^8.0.0",
+    "@types/node": "^22.20.5",
+    "jsdom": "31.0.1",
+    "obsidian": "1.16.0",
+    "typescript": "^7.0.2",
+    "vite": "npm:@voidzero-dev/vite-plus-core@8.4.0",
+    "vite-plus": "1.9.0",
+    "vitest": "5.1.2"
   },
   "peerDependencies": {
     "@testing-library/jest-dom": ">=6.0.0",
@@ -81,19 +95,10 @@
   "peerDependenciesMeta": {
     "@testing-library/jest-dom": {
       "optional": true
+    },
+    "vitest": {
+      "optional": true
     }
-  },
-  "devDependencies": {
-    "@changesets/cli": "^3.0.3",
-    "@testing-library/dom": "^10.4.2",
-    "@testing-library/jest-dom": "^7.0.1",
-    "@types/node": "^22.20.5",
-    "jsdom": "^30.1.3",
-    "obsidian": "^1.14.4",
-    "tsdown": "^0.23.1",
-    "typescript": "^7.0.2",
-    "vite": "^8.3.4",
-    "vitest": "^5.0.5"
   },
   "engines": {
     "node": ">=22"

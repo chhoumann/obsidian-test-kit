@@ -14,16 +14,35 @@ describe("debounce", () => {
 		vi.useRealTimers();
 	});
 
-	it("does not fire synchronously; fires after the timer flushes", () => {
+	it.each([undefined, false, true])(
+		"respects the deadline with resetTimer=%s and uses the latest args",
+		(reset) => {
+			vi.useFakeTimers();
+			const fn = vi.fn();
+			const pending = debounce(fn, 100, reset);
+			pending("a");
+			vi.advanceTimersByTime(60);
+			expect(fn).not.toHaveBeenCalled();
+			pending("b");
+			vi.advanceTimersByTime(reset ? 99 : 39);
+			expect(fn).not.toHaveBeenCalled();
+			vi.advanceTimersByTime(1);
+			expect(fn).toHaveBeenCalledExactlyOnceWith("b");
+			expect(pending.run()).toBeUndefined();
+		},
+	);
+
+	it("chains calls, cancels and flushes once with the callback result", () => {
 		vi.useFakeTimers();
-		const fn = vi.fn();
-		const debounced = debounce(fn, 100);
-
-		debounced();
-		expect(fn).not.toHaveBeenCalled();
-
+		const fn = vi.fn((value: number) => value * 2);
+		const pending = debounce(fn, 100);
+		expect(pending(1)).toBe(pending);
+		expect(pending.cancel()).toBe(pending);
+		expect(pending.run()).toBeUndefined();
+		expect(pending(2)(3).run()).toBe(6);
+		expect(pending.run()).toBeUndefined();
 		vi.runAllTimers();
-		expect(fn).toHaveBeenCalledTimes(1);
+		expect(fn).toHaveBeenCalledExactlyOnceWith(3);
 	});
 
 	it("collapses rapid calls into one", () => {
@@ -162,7 +181,7 @@ describe("FuzzySuggestModal ordering", () => {
 
 describe("requestUrl", () => {
 	afterEach(() => {
-		vi.restoreAllMocks();
+		vi.unstubAllGlobals();
 	});
 
 	it("returns a faithful shape with json as a lazily-evaluated property", async () => {
@@ -180,13 +199,34 @@ describe("requestUrl", () => {
 		expect(response.json).toEqual(payload);
 		expect(typeof (response as unknown as { json: unknown }).json).not.toBe("function");
 		expect(response.arrayBuffer).toBeInstanceOf(ArrayBuffer);
-
-		vi.unstubAllGlobals();
 	});
 
-	it("can still be replaced wholesale by a consumer's vi.mock", async () => {
-		// Sanity: the exported requestUrl is a plain async function, so a consumer
-		// mocking the module (importActual + override) works against it.
-		expect(requestUrl).toBeTypeOf("function");
+	it.each([404, 500])("rejects HTTP %i by default with the status and headers", async (status) => {
+		vi.stubGlobal(
+			"fetch",
+			async () => new Response("missing", { status, headers: { "X-Reason": "test" } }),
+		);
+		await expect(requestUrl("https://example.test/")).rejects.toMatchObject({
+			message: `Request failed, status ${status}`,
+			status,
+			headers: { "x-reason": "test" },
+		});
+	});
+
+	it("rejects at 400 unless throw is false and forwards the request body", async () => {
+		const fetch = vi.fn(async () => new Response("bad", { status: 400 }));
+		vi.stubGlobal("fetch", fetch);
+		const param = { url: "https://example.test", method: "POST", body: "data" };
+		await expect(requestUrl({ ...param, throw: true })).rejects.toMatchObject({ status: 400 });
+		const res = await requestUrl({ ...param, throw: false });
+		expect(fetch).toHaveBeenLastCalledWith(param.url, { method: "POST", body: "data" });
+		expect(res.text).toBe("bad");
+		expect(res.status).toBe(400);
+		expect(() => res.json).toThrow(SyntaxError);
+	});
+
+	it("resolves statuses below 400 even when Response.ok is false", async () => {
+		vi.stubGlobal("fetch", async () => new Response(null, { status: 304 }));
+		await expect(requestUrl("https://example.test/")).resolves.toHaveProperty("status", 304);
 	});
 });

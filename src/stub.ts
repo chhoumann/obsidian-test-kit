@@ -321,6 +321,69 @@ export class SecretComponent extends BaseComponent {
 	}
 }
 
+function div(cls: string): HTMLDivElement {
+	const el = document.createElement("div");
+	el.className = cls;
+	return el;
+}
+
+export class SearchComponent extends TextComponent {
+	clearButtonEl = div("search-input-clear-button");
+
+	constructor(containerEl: HTMLElement) {
+		const wrapper = div("search-input-container");
+		super(wrapper);
+		this.inputEl.type = "search";
+		this.inputEl.spellcheck = false;
+		wrapper.append(this.clearButtonEl);
+		containerEl.append(wrapper);
+		this.clearButtonEl.addEventListener("click", () => {
+			this.setValue("").onChanged();
+			this.inputEl.focus();
+		});
+	}
+
+	onChanged(): void {
+		this.inputEl.dispatchEvent(new Event("input", { bubbles: true }));
+	}
+}
+
+export class ExtraButtonComponent extends BaseComponent {
+	extraSettingsEl = div("clickable-icon extra-setting-button");
+
+	constructor(containerEl: HTMLElement) {
+		super();
+		this.extraSettingsEl.tabIndex = 0;
+		this.setIcon("settings");
+		containerEl.append(this.extraSettingsEl);
+	}
+
+	override setDisabled(disabled: boolean): this {
+		super.setDisabled(disabled);
+		this.extraSettingsEl.classList.toggle("is-disabled", disabled);
+		if (disabled) this.extraSettingsEl.removeAttribute("tabindex");
+		else this.extraSettingsEl.tabIndex = 0;
+		return this;
+	}
+
+	setTooltip(tooltip: string, _options?: object): this {
+		setTooltip(this.extraSettingsEl, tooltip);
+		return this;
+	}
+
+	setIcon(icon: string): this {
+		setIcon(this.extraSettingsEl, icon);
+		return this;
+	}
+
+	onClick(cb: () => unknown): this {
+		this.extraSettingsEl.addEventListener("click", () => {
+			if (!this.disabled) cb();
+		});
+		return this;
+	}
+}
+
 export class Setting {
 	settingEl: HTMLElement;
 	infoEl: HTMLElement;
@@ -330,32 +393,29 @@ export class Setting {
 	components: BaseComponent[] = [];
 
 	constructor(containerEl: HTMLElement) {
-		this.settingEl = document.createElement("div");
-		this.infoEl = document.createElement("div");
-		this.nameEl = document.createElement("div");
-		this.descEl = document.createElement("div");
-		this.controlEl = document.createElement("div");
-		this.settingEl.appendChild(this.infoEl);
-		this.settingEl.appendChild(this.controlEl);
-		containerEl.appendChild(this.settingEl);
+		this.settingEl = div("setting-item");
+		this.settingEl.tabIndex = -1;
+		this.infoEl = div("setting-item-info");
+		this.nameEl = div("setting-item-name");
+		this.descEl = div("setting-item-description");
+		this.controlEl = div("setting-item-control");
+		this.infoEl.append(this.nameEl, this.descEl);
+		this.settingEl.append(this.infoEl, this.controlEl);
+		containerEl.append(this.settingEl);
 	}
 
 	setName(name: string | DocumentFragment): this {
-		if (typeof name === "string") this.nameEl.textContent = name;
-		else this.nameEl.appendChild(name);
-		if (!this.infoEl.contains(this.nameEl)) this.infoEl.appendChild(this.nameEl);
+		this.nameEl.replaceChildren(name);
 		return this;
 	}
 
 	setDesc(desc: string | DocumentFragment): this {
-		if (typeof desc === "string") this.descEl.textContent = desc;
-		else this.descEl.appendChild(desc);
-		if (!this.infoEl.contains(this.descEl)) this.infoEl.appendChild(this.descEl);
+		this.descEl.replaceChildren(desc);
 		return this;
 	}
 
 	setClass(cls: string): this {
-		this.settingEl.classList.add(cls);
+		this.settingEl.classList.add(...cls.split(/\s+/).filter(Boolean));
 		return this;
 	}
 
@@ -372,46 +432,42 @@ export class Setting {
 		return this;
 	}
 
-	addButton(cb: (component: ButtonComponent) => unknown): this {
-		const component = new ButtonComponent(this.controlEl);
+	private addControl<T extends BaseComponent>(component: T, cb: (component: T) => unknown): this {
 		this.components.push(component);
 		cb(component);
 		return this;
+	}
+
+	addButton(cb: (component: ButtonComponent) => unknown): this {
+		return this.addControl(new ButtonComponent(this.controlEl), cb);
+	}
+
+	addExtraButton(cb: (component: ExtraButtonComponent) => unknown): this {
+		return this.addControl(new ExtraButtonComponent(this.controlEl), cb);
 	}
 
 	addToggle(cb: (component: ToggleComponent) => unknown): this {
-		const component = new ToggleComponent(this.controlEl);
-		this.components.push(component);
-		cb(component);
-		return this;
+		return this.addControl(new ToggleComponent(this.controlEl), cb);
 	}
 
 	addText(cb: (component: TextComponent) => unknown): this {
-		const component = new TextComponent(this.controlEl);
-		this.components.push(component);
-		cb(component);
-		return this;
+		return this.addControl(new TextComponent(this.controlEl), cb);
+	}
+
+	addSearch(cb: (component: SearchComponent) => unknown): this {
+		return this.addControl(new SearchComponent(this.controlEl), cb);
 	}
 
 	addTextArea(cb: (component: TextAreaComponent) => unknown): this {
-		const component = new TextAreaComponent(this.controlEl);
-		this.components.push(component);
-		cb(component);
-		return this;
+		return this.addControl(new TextAreaComponent(this.controlEl), cb);
 	}
 
 	addDropdown(cb: (component: DropdownComponent) => unknown): this {
-		const component = new DropdownComponent(this.controlEl);
-		this.components.push(component);
-		cb(component);
-		return this;
+		return this.addControl(new DropdownComponent(this.controlEl), cb);
 	}
 
 	addSlider(cb: (component: SliderComponent) => unknown): this {
-		const component = new SliderComponent(this.controlEl);
-		this.components.push(component);
-		cb(component);
-		return this;
+		return this.addControl(new SliderComponent(this.controlEl), cb);
 	}
 
 	addComponent<T extends BaseComponent>(cb: (el: HTMLElement) => T): this {
@@ -427,29 +483,59 @@ export class Setting {
 	}
 }
 
+export abstract class SettingPage {
+	rootEl = div("setting-page vertical-tab-content");
+	titlebarEl = div("setting-page-titlebar");
+	containerEl = div("setting-page-content");
+	title = "";
+
+	constructor() {
+		this.rootEl.append(this.titlebarEl, this.containerEl);
+	}
+
+	abstract display(): void;
+	hide(): void {}
+}
+
 export class SettingGroup {
-	groupEl: HTMLElement;
+	groupEl = div("setting-group");
+	listEl = div("setting-items");
+	private searchEl = div("setting-group-search");
+	private headingEl = div("setting-item setting-item-heading");
+	private nameEl = div("setting-item-name");
+	private controlEl = div("setting-item-control");
 
 	constructor(containerEl: HTMLElement) {
-		this.groupEl = document.createElement("div");
-		containerEl.appendChild(this.groupEl);
+		this.headingEl.append(this.nameEl, this.controlEl);
+		this.searchEl.tabIndex = -1;
+		this.groupEl.append(this.searchEl, this.listEl);
+		containerEl.append(this.groupEl);
 	}
 
 	setHeading(text: string | DocumentFragment): this {
-		const headingEl = document.createElement("h3");
-		if (typeof text === "string") headingEl.textContent = text;
-		else headingEl.appendChild(text);
-		this.groupEl.appendChild(headingEl);
+		this.groupEl.prepend(this.headingEl);
+		this.nameEl.replaceChildren(text);
 		return this;
 	}
 
-	addClass(cls: string): this {
-		this.groupEl.classList.add(cls);
+	addClass(...classes: string[]): this {
+		this.groupEl.classList.add(...classes);
 		return this;
 	}
 
 	addSetting(cb: (setting: Setting) => void): this {
-		cb(new Setting(this.groupEl));
+		cb(new Setting(this.listEl));
+		return this;
+	}
+
+	addSearch(cb: (component: SearchComponent) => unknown): this {
+		cb(new SearchComponent(this.searchEl));
+		return this;
+	}
+
+	addExtraButton(cb: (component: ExtraButtonComponent) => unknown): this {
+		this.groupEl.prepend(this.headingEl);
+		cb(new ExtraButtonComponent(this.controlEl));
 		return this;
 	}
 }
@@ -458,7 +544,16 @@ export class SettingGroup {
 /* App, Plugin, Views                                                         */
 /* -------------------------------------------------------------------------- */
 
+type FrontMatter = Record<string, unknown>;
+
 export class App {
+	private readonly frontMatter = new Map<string, FrontMatter>();
+
+	private cacheFor(path: string) {
+		const data = this.frontMatter.get(path);
+		return data && { frontmatter: structuredClone(data) };
+	}
+
 	private secretStore = new Map<string, string>();
 	secretStorage = {
 		getSecret: (name: string) => this.secretStore.get(name) ?? null,
@@ -496,9 +591,9 @@ export class App {
 		on: () => ({}),
 		off: () => {},
 	};
-	metadataCache: Record<string, unknown> = {
-		getFileCache: () => undefined,
-		getCache: () => undefined,
+	metadataCache = {
+		getFileCache: (file: TFile) => this.cacheFor(file.path),
+		getCache: (path: string) => this.cacheFor(path),
 		isUserIgnored: () => false,
 		fileToLinktext: (file: { basename?: string } | null) => file?.basename ?? "",
 		on: () => ({}),
@@ -510,9 +605,18 @@ export class App {
 		findCommand: () => undefined,
 		executeCommandById: () => false,
 	};
-	fileManager: Record<string, unknown> = {
+	fileManager = {
 		generateMarkdownLink: () => "",
-		processFrontMatter: async () => {},
+		processFrontMatter: async (
+			file: TFile,
+			edit: (frontmatter: FrontMatter) => void,
+			_options?: { ctime?: number; mtime?: number },
+		): Promise<void> => {
+			// Obsidian's edit callback is synchronous. Only publish a successful edit.
+			const draft = this.cacheFor(file.path)?.frontmatter ?? {};
+			edit(draft);
+			this.frontMatter.set(file.path, structuredClone(draft));
+		},
 	};
 	keymap: Record<string, unknown> = {};
 	scope: Scope = new Scope();
@@ -570,7 +674,7 @@ export class Plugin extends Component {
 
 export class PluginSettingTab {
 	app: App;
-	plugin?: Plugin;
+	plugin?: Plugin | undefined;
 	containerEl: HTMLElement;
 	icon?: string;
 
@@ -636,7 +740,7 @@ export class WorkspaceLeaf {
 }
 
 export class View extends Component {
-	leaf?: WorkspaceLeaf;
+	leaf?: WorkspaceLeaf | undefined;
 	constructor(leaf?: WorkspaceLeaf) {
 		super();
 		this.leaf = leaf;
@@ -750,7 +854,7 @@ export class SuggestModal<T = unknown> extends Modal {
 
 	setInstructions(): void {}
 
-	getSuggestions(_query: string): Array<FuzzyMatch<T>> | FuzzyMatch<T>[] {
+	getSuggestions(_query: string): Array<FuzzyMatch<T>> {
 		return [];
 	}
 
@@ -855,7 +959,7 @@ export class Notice {
 	}
 
 	message: string;
-	timeout?: number;
+	timeout?: number | undefined;
 	noticeEl?: HTMLElement;
 	containerEl?: HTMLElement;
 	messageEl?: HTMLElement;
@@ -1027,23 +1131,23 @@ export interface RequestUrlResponse {
 // fetch-backed, with the faithful RequestUrlResponse shape: `json` is a lazily
 // evaluated PROPERTY (getter over the already-read body), not a method, matching
 // the real API so `response.json` works and `vi.mock` overrides stay realistic.
-export async function requestUrl(
-	request: string | RequestUrlParam,
-): Promise<RequestUrlResponse> {
-	const param: RequestUrlParam = typeof request === "string" ? { url: request } : request;
-	const response = await fetch(param.url, {
-		method: param.method,
-		headers: param.headers,
-		body: param.body,
-	});
+export async function requestUrl(request: string | RequestUrlParam): Promise<RequestUrlResponse> {
+	const {
+		url,
+		throw: throwOnError,
+		...init
+	} = typeof request === "string" ? { url: request } : request;
+	const response = await fetch(url, init);
+	const headers = Object.fromEntries(response.headers);
+	if (response.status >= 400 && throwOnError !== false) {
+		throw Object.assign(new Error(`Request failed, status ${response.status}`), {
+			status: response.status,
+			headers,
+		});
+	}
 
 	const arrayBuffer = await response.arrayBuffer();
 	const text = new TextDecoder().decode(arrayBuffer);
-
-	const headers: Record<string, string> = {};
-	response.headers?.forEach?.((value: string, key: string) => {
-		headers[key] = value;
-	});
 
 	return {
 		status: response.status,
@@ -1059,6 +1163,10 @@ export async function requestUrl(
 /* -------------------------------------------------------------------------- */
 /* Pure helpers                                                               */
 /* -------------------------------------------------------------------------- */
+
+export function arrayBufferToBase64(buffer: ArrayBuffer): string {
+	return Buffer.from(buffer).toString("base64");
+}
 
 // Mirrors real Obsidian: convert separators to `/`, collapse repeats, trim edge
 // slashes, NFC-normalize, and return "/" for an emptied path. Deliberately does
@@ -1188,31 +1296,39 @@ export function setTooltip(el: HTMLElement, tooltip: string): void {
 /* -------------------------------------------------------------------------- */
 
 export interface Debounced<T extends (...args: never[]) => unknown> {
-	(...args: Parameters<T>): void;
-	cancel(): void;
+	(...args: Parameters<T>): Debounced<T>;
+	cancel(): Debounced<T>;
+	run(): ReturnType<T> | undefined;
 }
 
-// setTimeout(0)-based with a working cancel(). Deferring to a timer (rather than
-// running synchronously) is what makes cancel() meaningful: a consumer that
-// debounces then cancels before the timer flushes must observe the call being
-// dropped. Under fake timers, flush with vi.runAllTimers().
-export function debounce<T extends (...args: never[]) => unknown>(
-	fn: T,
-	_wait = 0,
-	_resetTimer = false,
-): Debounced<T> {
-	let timeout: ReturnType<typeof setTimeout> | undefined;
+export function debounce<Args extends unknown[], Result>(
+	fn: (...args: Args) => Result,
+	timeout = 0,
+	resetTimer = false,
+): Debounced<(...args: Args) => Result> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	let pending: Args | undefined;
 
-	const debounced = (...args: Parameters<T>): void => {
-		if (timeout) clearTimeout(timeout);
-		timeout = setTimeout(() => fn(...args), 0);
+	function debounced(...args: Args) {
+		pending = args;
+		if (timer === undefined || resetTimer) {
+			clearTimeout(timer);
+			timer = setTimeout(debounced.run, timeout);
+		}
+		return debounced;
+	}
+
+	debounced.cancel = () => {
+		clearTimeout(timer);
+		timer = undefined;
+		pending = undefined;
+		return debounced;
 	};
 
-	debounced.cancel = (): void => {
-		if (timeout) {
-			clearTimeout(timeout);
-			timeout = undefined;
-		}
+	debounced.run = () => {
+		const args = pending;
+		debounced.cancel();
+		if (args) return fn(...args);
 	};
 
 	return debounced;
@@ -1284,6 +1400,9 @@ export default {
 	SecretComponent,
 	Setting,
 	SettingGroup,
+	SettingPage,
+	ExtraButtonComponent,
+	SearchComponent,
 	App,
 	Plugin,
 	PluginSettingTab,
@@ -1306,6 +1425,7 @@ export default {
 	MarkdownRenderer,
 	htmlToMarkdown,
 	requestUrl,
+	arrayBufferToBase64,
 	normalizePath,
 	getLinkpath,
 	getFrontMatterInfo,

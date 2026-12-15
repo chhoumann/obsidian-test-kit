@@ -94,9 +94,15 @@ describe("getLinkpath (faithful)", () => {
 // not silently drift. Do NOT read these as real Obsidian semantics.
 describe("parseYaml (documented divergence: minimal parser)", () => {
 	it("handles the scalar/array/list subset it supports", () => {
-		const yaml = ["title: Hello", "count: 3", "done: true", "tags: [a, b]", "list:", "  - one", "  - two"].join(
-			"\n",
-		);
+		const yaml = [
+			"title: Hello",
+			"count: 3",
+			"done: true",
+			"tags: [a, b]",
+			"list:",
+			"  - one",
+			"  - two",
+		].join("\n");
 		expect(parseYaml(yaml)).toEqual({
 			title: "Hello",
 			count: 3,

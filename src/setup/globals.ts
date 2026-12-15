@@ -94,7 +94,8 @@ function ensureIntersectionObserver(): void {
 		unobserve(): void {}
 	}
 
-	(globalThis as { IntersectionObserver?: unknown }).IntersectionObserver = MockIntersectionObserver;
+	(globalThis as { IntersectionObserver?: unknown }).IntersectionObserver =
+		MockIntersectionObserver;
 }
 
 function ensureScrollIntoView(): void {

@@ -74,7 +74,11 @@ export interface StubMoment {
 
 export function createMoment(input?: Date | string | number): StubMoment {
 	let date =
-		input instanceof Date ? new Date(input.getTime()) : input != null ? new Date(input) : new Date();
+		input instanceof Date
+			? new Date(input.getTime())
+			: input != null
+				? new Date(input)
+				: new Date();
 
 	const api: StubMoment = {
 		format: (pattern = "YYYY-MM-DD") => formatDate(date, pattern),
