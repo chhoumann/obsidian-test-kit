@@ -1,5 +1,11 @@
 # obsidian-test-kit
 
+## 0.4.0
+
+### Minor Changes
+
+- 3e867d4: Add Obsidian 1.11 through 1.16 stubs for events, secrets, confirmation dialogs, declarative settings, slider formatting, and CLI registration. Test binary appends, external files, new notes, property menus, ordered Bases groups, and Pixi loading without adding runtime dependencies.
+
 ## 0.3.0
 
 ### Minor Changes
