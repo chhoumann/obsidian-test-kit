@@ -152,6 +152,44 @@ class FilePicker extends FuzzySuggestModal<string> {
 }
 ```
 
+## Testing Obsidian 1.11 to 1.16 plugins
+
+The stub exposes two registries for tests. A plugin's `settingTabs` contains
+the tabs passed to `addSettingTab`. The app's `cliHandlers` maps each command ID
+to its description, flags and handler. Call the handler directly with parsed
+CLI data. It returns a string or a promise, and errors propagate to the caller.
+
+```ts
+import { App, Plugin } from "obsidian-test-kit";
+
+const app = new App();
+const plugin = new Plugin(app);
+plugin.registerCliHandler("example:new", "Create a note", null, async () => {
+	const note = await app.fileManager.createNewNote();
+	return note.path;
+});
+
+const command = app.cliHandlers.get("example:new")!;
+expect(await command.handler({})).toBe("Untitled.md");
+plugin.unload();
+expect(app.cliHandlers.has("example:new")).toBe(false);
+```
+
+In jsdom, call `plugin.settingTabs[0]!.show()` to render definitions or fall
+back to the plugin's imperative `display()`. Initialize `plugin.settings` before
+using the default control bindings. They save an in-memory snapshot through
+`saveData`. Override the tab's value methods for custom storage. Secret controls
+store only a key. Seed values with `app.secretStorage.setSecret("key", "value")`
+and listen for `"changed"` on the store. A confirmation button closes its
+modal after the handler resolves unless the result is truthy.
+
+The vault and its adapter share in-memory bytes. New notes start empty and
+use the explicit parent, a known source folder or the root. The kit does not
+read desktop templates or preferences. Use `new TExternalFile(path, realPath)`
+to supply an external fixture without touching disk. `loadPixi()` returns the
+existing global PIXI object or installs an empty one for tests to populate.
+Bases `groupOrder` is a configuration type. The kit does not run Bases queries.
+
 ## Fidelity notes
 
 The kit aims for behaviour faithful enough to test plugin logic, not to
@@ -175,7 +213,10 @@ than compared to a live import.
   by file path. A thrown error discards the edit. Read snapshots through
   `app.metadataCache.getFileCache(file)` or `getCache(path)`. This does not
   rewrite vault Markdown. Settings pages, groups, search fields and extra
-  buttons support DOM interaction without the app's settings navigation.
+  buttons support DOM interaction. The settings harness models control bindings,
+  inline validation and opening pages. File and folder controls use text inputs
+  without Obsidian's suggestion engine. The secret picker selects existing keys.
+  Native styling, platform-specific navigation and OS keychains are outside the stub.
 - **Documented divergence**: `prepareFuzzySearch` is a **substring** matcher, not
   a subsequence fuzzy matcher, and always scores 0. `FuzzySuggestModal` ranks
   exact > prefix > substring, which is a coarse stand-in for the real fuzzy

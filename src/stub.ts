@@ -16,7 +16,30 @@
  *    consumer's test via `vi.mock(... importActual ...)`.
  */
 
+import type {
+	SettingDefinitionItem,
+	SettingDefinitionGroup,
+	SettingDefinitionList,
+	SettingGroupItem,
+	SettingDefinitionPage,
+	SettingControl,
+} from "./settings-types.js";
+import { Events, SecretStorage, type EventRef } from "./events.js";
+import {
+	TAbstractFile,
+	TFile,
+	TExternalFile,
+	TFolder,
+	Vault,
+	FileManager,
+	FileSystemAdapter,
+	normalizePath,
+} from "./vault.js";
 import { createMoment } from "./moment.js";
+
+export * from "./events.js";
+export * from "./vault.js";
+export type * from "./settings-types.js";
 
 // Re-exported so consumers get `import { moment } from "obsidian"`. The setup
 // entry installs the same factory on `window.moment`; this export does NOT.
@@ -42,9 +65,15 @@ export class BaseComponent {
 
 export class Component extends BaseComponent {
 	app?: App;
-	load(): void {}
+	private cleanups: (() => unknown)[] = [];
+	load(): void {
+		this.onload();
+	}
 	onload(): void {}
-	unload(): void {}
+	unload(): void {
+		this.onunload();
+		for (const cleanup of this.cleanups.splice(0).reverse()) cleanup();
+	}
 	onunload(): void {}
 	addChild<T>(child: T): T {
 		return child;
@@ -52,8 +81,12 @@ export class Component extends BaseComponent {
 	removeChild<T>(child: T): T {
 		return child;
 	}
-	register(_cb: () => unknown): void {}
-	registerEvent(_eventRef: unknown): void {}
+	register(cb: () => unknown): void {
+		this.cleanups.push(cb);
+	}
+	registerEvent(ref: EventRef): void {
+		this.register(() => ref.e.offref(ref));
+	}
 	registerDomEvent(): void {}
 	registerInterval(id: number): number {
 		return id;
@@ -100,7 +133,14 @@ export class ButtonComponent extends BaseComponent {
 	}
 
 	setWarning(): this {
-		this.buttonEl.classList.add("mod-warning");
+		return this.setDestructive().setCta();
+	}
+	setDestructive(): this {
+		this.buttonEl.classList.add("mod-destructive");
+		return this;
+	}
+	removeDestructive(): this {
+		this.buttonEl.classList.remove("mod-destructive");
 		return this;
 	}
 
@@ -194,18 +234,25 @@ export class DropdownComponent extends BaseComponent {
 
 export class SliderComponent extends BaseComponent {
 	sliderEl: HTMLInputElement;
+	private format: (value: number) => string = String;
+	private valueEl = document.createElement("span");
 
 	constructor(containerEl: HTMLElement) {
 		super();
 		this.sliderEl = document.createElement("input");
 		this.sliderEl.type = "range";
-		containerEl.appendChild(this.sliderEl);
+		this.sliderEl.className = "slider";
+		this.valueEl.className = "slider-value";
+		containerEl.append(this.valueEl, this.sliderEl);
+		this.sliderEl.addEventListener("input", () => this.refresh());
+		this.refresh();
 	}
 
 	setLimits(min: number, max: number, step = 1): this {
 		this.sliderEl.min = String(min);
 		this.sliderEl.max = String(max);
 		this.sliderEl.step = String(step);
+		this.refresh();
 		return this;
 	}
 
@@ -215,9 +262,21 @@ export class SliderComponent extends BaseComponent {
 
 	setValue(value: number): this {
 		this.sliderEl.value = String(value);
+		this.refresh();
 		return this;
 	}
 
+	private refresh() {
+		this.valueEl.textContent = this.getValuePretty();
+	}
+	getValuePretty(): string {
+		return this.format(this.getValue());
+	}
+	setDisplayFormat(format: (value: number) => string): this {
+		this.format = format;
+		this.refresh();
+		return this;
+	}
 	setDynamicTooltip(): this {
 		return this;
 	}
@@ -300,23 +359,130 @@ export class TextAreaComponent extends BaseComponent {
 	}
 }
 
-// quickadd's SecretComponent takes (app, containerEl). Kept for surface parity.
 export class SecretComponent extends BaseComponent {
-	inputEl: HTMLInputElement;
+	// Preserve the kit's input for tests to simulate selecting a key.
+	inputEl = document.createElement("input");
+	private valueEl = div("setting-secret-value");
+	private button = document.createElement("button");
+	private change?: (value: string | null) => unknown;
 
-	constructor(_app: App, containerEl: HTMLElement) {
+	constructor(
+		private readonly app: App,
+		containerEl: HTMLElement,
+	) {
 		super();
-		this.inputEl = document.createElement("input");
-		containerEl.appendChild(this.inputEl);
+		this.inputEl.hidden = true;
+		this.inputEl.type = "password";
+		containerEl.append(this.valueEl, this.button, this.inputEl);
+		this.button.addEventListener("click", () => this.pick());
+		this.inputEl.addEventListener("input", () => {
+			this.render();
+			this.change?.(this.getValue());
+		});
+		this.render();
 	}
 
+	private pick() {
+		let selected = this.getValue();
+		const picker = new ConfirmationModal(this.app).addClass("mod-secret").setTitle("Select secret");
+		const search = new SearchComponent(picker.modalEl).setPlaceholder("Find secret...");
+		picker.modalEl.insertBefore(search.inputEl.parentElement!, picker.contentEl);
+		picker.contentEl.classList.add("keychain-list-results");
+		const filter = (query: string) => {
+			picker.contentEl.replaceChildren();
+			for (const key of this.app.secretStorage.listSecrets()) {
+				if (!key.includes(query.toLowerCase())) continue;
+				const row = div("suggestion-item mod-complex suggestion-secret-key");
+				const radio = document.createElement("input");
+				radio.type = "radio";
+				radio.name = "secret";
+				radio.checked = key === selected;
+				const title = div("suggestion-title");
+				title.textContent = key;
+				const mask = div("suggestion-secret-text");
+				mask.textContent = "•••••••";
+				row.append(radio, title, mask);
+				row.addEventListener("click", () => {
+					selected = key;
+					radio.checked = true;
+				});
+				picker.contentEl.append(row);
+			}
+		};
+		search.onChange(filter);
+		filter("");
+		picker
+			.addButton((b) =>
+				b
+					.setButtonText("Save")
+					.setCta()
+					.onClick(() => {
+						if (selected !== null && selected !== this.getValue()) {
+							this.setValue(selected);
+							this.change?.(selected);
+						}
+					}),
+			)
+			.addCancelButton()
+			.open();
+		search.inputEl.focus();
+	}
+
+	private render() {
+		this.valueEl.replaceChildren();
+		const key = this.getValue();
+		const linked = key !== null && this.app.secretStorage.getSecret(key) !== null;
+		this.button.textContent = linked ? "Change" : "Link...";
+		if (!linked) return;
+		const badge = document.createElement("span");
+		badge.className = "setting-hotkey";
+		const password = document.createElement("span");
+		password.className = "setting-password";
+		password.textContent = "•••••••";
+		const unlink = document.createElement("span");
+		unlink.className = "setting-hotkey-icon";
+		setIcon(unlink, "x");
+		unlink.addEventListener("click", () => {
+			if (this.disabled) return;
+			this.setValue("");
+			this.change?.(null);
+		});
+		badge.append(password, unlink);
+		this.valueEl.append(badge);
+	}
+	getValue(): string | null {
+		return this.inputEl.value || null;
+	}
 	setValue(value: string): this {
 		this.inputEl.value = value;
+		this.render();
 		return this;
 	}
+	onChange(cb: (value: string | null) => unknown): this {
+		this.change = cb;
+		return this;
+	}
+	override setDisabled(disabled: boolean): this {
+		this.button.disabled = this.inputEl.disabled = disabled;
+		return super.setDisabled(disabled);
+	}
+}
 
-	onChange(cb: (value: string) => void): this {
-		this.inputEl.addEventListener("input", () => cb(this.inputEl.value));
+export class DisplayValueComponent {
+	valueEl = div("setting-item-value");
+	private statusEl = div("setting-item-status mod-warning");
+	constructor(containerEl: HTMLElement) {
+		containerEl.append(this.valueEl);
+	}
+	setValue(value: string | null): this {
+		this.valueEl.textContent = value;
+		return this;
+	}
+	setStatus(status: "warning" | null): this {
+		if (status) {
+			setIcon(this.statusEl, "alert-triangle");
+			this.valueEl.after(this.statusEl);
+		} else this.statusEl.remove();
 		return this;
 	}
 }
@@ -334,6 +500,7 @@ export class SearchComponent extends TextComponent {
 		const wrapper = div("search-input-container");
 		super(wrapper);
 		this.inputEl.type = "search";
+		this.inputEl.setAttribute("enterkeyhint", "search");
 		this.inputEl.spellcheck = false;
 		wrapper.append(this.clearButtonEl);
 		containerEl.append(wrapper);
@@ -391,6 +558,23 @@ export class Setting {
 	descEl: HTMLElement;
 	controlEl: HTMLElement;
 	components: BaseComponent[] = [];
+	errorEl: HTMLElement | null = null;
+	setErrorMessage(message: string | null): this {
+		this.settingEl.classList.toggle("is-invalid", !!message);
+		if (message) {
+			if (!this.errorEl) {
+				this.errorEl = div("setting-item-error");
+				this.controlEl.append(this.errorEl);
+			}
+			this.errorEl.style.display = "";
+			this.errorEl.textContent = message;
+		} else if (this.errorEl) this.errorEl.style.display = "none";
+		return this;
+	}
+	addDisplayValue(cb: (component: DisplayValueComponent) => unknown): this {
+		cb(new DisplayValueComponent(this.controlEl));
+		return this;
+	}
 
 	constructor(containerEl: HTMLElement) {
 		this.settingEl = div("setting-item");
@@ -428,7 +612,13 @@ export class Setting {
 		return this;
 	}
 
-	setDisabled(): this {
+	setDisabled(disabled = true): this {
+		this.settingEl.classList.toggle("is-disabled", disabled);
+		for (const component of this.components) component.setDisabled(disabled);
+		for (const input of this.controlEl.querySelectorAll<HTMLInputElement>(
+			"input,textarea,button,select",
+		))
+			input.disabled = disabled;
 		return this;
 	}
 
@@ -471,9 +661,7 @@ export class Setting {
 	}
 
 	addComponent<T extends BaseComponent>(cb: (el: HTMLElement) => T): this {
-		const el = document.createElement("div");
-		this.controlEl.appendChild(el);
-		this.components.push(cb(el));
+		this.components.push(cb(this.controlEl));
 		return this;
 	}
 
@@ -544,79 +732,56 @@ export class SettingGroup {
 /* App, Plugin, Views                                                         */
 /* -------------------------------------------------------------------------- */
 
-type FrontMatter = Record<string, unknown>;
+export interface CliData {
+	[key: string]: string;
+}
+export interface CliFlag {
+	value?: string;
+	description: string;
+	required?: boolean;
+}
+export type CliFlags = Record<string, CliFlag>;
+export type CliHandler = (params: CliData) => string | Promise<string>;
+
+export class Workspace extends Events {
+	override on(
+		name: "property-menu",
+		callback: (menu: Menu, properties: string[], source: string) => unknown,
+		ctx?: unknown,
+	): EventRef;
+	override on(name: string, callback: (...args: unknown[]) => unknown, ctx?: unknown): EventRef;
+	override on(name: string, callback: (...args: never[]) => unknown, ctx?: unknown): EventRef {
+		return super.on(name, callback as (...args: unknown[]) => unknown, ctx);
+	}
+	getActiveViewOfType = () => undefined;
+	getActiveFile = () => null;
+	getLeaf = () => ({});
+	getLeavesOfType = () => [];
+	setActiveLeaf = () => {};
+	iterateRootLeaves = () => {};
+	getLastOpenFiles = () => [];
+}
 
 export class App {
-	private readonly frontMatter = new Map<string, FrontMatter>();
-
-	private cacheFor(path: string) {
-		const data = this.frontMatter.get(path);
-		return data && { frontmatter: structuredClone(data) };
-	}
-
-	private secretStore = new Map<string, string>();
-	secretStorage = {
-		getSecret: (name: string) => this.secretStore.get(name) ?? null,
-		setSecret: (name: string, value: string) => {
-			this.secretStore.set(name, value);
-		},
-		listSecrets: () => Array.from(this.secretStore.keys()),
-		delete: async (name: string) => {
-			this.secretStore.delete(name);
-		},
-	};
-	workspace: Record<string, unknown> = {
-		getActiveViewOfType: () => undefined,
-		getActiveFile: () => null,
-		getLeaf: () => ({}),
-		getLeavesOfType: () => [],
-		setActiveLeaf: () => {},
-		iterateRootLeaves: () => {},
-		getLastOpenFiles: () => [],
-		on: () => ({}),
-		off: () => {},
-		trigger: () => {},
-	};
-	vault: Record<string, unknown> = {
-		configDir: ".obsidian",
-		getRoot: () => ({ path: "" }),
-		getAllLoadedFiles: () => [],
-		getMarkdownFiles: () => [],
-		getFiles: () => [],
-		getAbstractFileByPath: () => null,
-		read: async () => "",
-		modify: async () => {},
-		cachedRead: async () => "",
-		process: async (_file: unknown, fn: (data: string) => string) => fn(""),
-		on: () => ({}),
-		off: () => {},
-	};
-	metadataCache = {
-		getFileCache: (file: TFile) => this.cacheFor(file.path),
-		getCache: (path: string) => this.cacheFor(path),
+	readonly cliHandlers = new Map<
+		string,
+		{ description: string; flags: CliFlags | null; handler: CliHandler }
+	>();
+	secretStorage = new SecretStorage();
+	workspace = new Workspace();
+	vault = new Vault();
+	fileManager = new FileManager(this.vault);
+	metadataCache = Object.assign(new Events(), {
+		getFileCache: (file: TFile) => this.fileManager.cacheFor(file.path),
+		getCache: (path: string) => this.fileManager.cacheFor(path),
 		isUserIgnored: () => false,
 		fileToLinktext: (file: { basename?: string } | null) => file?.basename ?? "",
-		on: () => ({}),
-		off: () => {},
-	};
+	});
 	commands: Record<string, unknown> = {
 		commands: {},
 		editorCommands: {},
 		findCommand: () => undefined,
 		executeCommandById: () => false,
-	};
-	fileManager = {
-		generateMarkdownLink: () => "",
-		processFrontMatter: async (
-			file: TFile,
-			edit: (frontmatter: FrontMatter) => void,
-			_options?: { ctime?: number; mtime?: number },
-		): Promise<void> => {
-			// Obsidian's edit callback is synchronous. Only publish a successful edit.
-			const draft = this.cacheFor(file.path)?.frontmatter ?? {};
-			edit(draft);
-			this.frontMatter.set(file.path, structuredClone(draft));
-		},
 	};
 	keymap: Record<string, unknown> = {};
 	scope: Scope = new Scope();
@@ -663,72 +828,338 @@ export class Plugin extends Component {
 	addCommand<T extends object>(command: T): T {
 		return command;
 	}
-	addSettingTab(): void {}
-	async loadData(): Promise<unknown> {
-		return null;
+	settings?: unknown;
+	readonly settingTabs: PluginSettingTab[] = [];
+	addSettingTab(tab: PluginSettingTab): void {
+		tab.update();
+		this.settingTabs.push(tab);
+		this.register(() => {
+			tab.hide();
+			const index = this.settingTabs.indexOf(tab);
+			if (index >= 0) this.settingTabs.splice(index, 1);
+		});
 	}
-	async saveData(_data: unknown): Promise<void> {}
+	registerCliHandler(
+		command: string,
+		description: string,
+		flags: CliFlags | null,
+		handler: CliHandler,
+	): void {
+		const registry = this.app.cliHandlers;
+		if (registry.has(command)) throw new Error(`CLI command already registered: ${command}`);
+		registry.set(command, { description, flags, handler });
+		this.register(() => registry.delete(command));
+	}
+	private data: unknown = null;
+	async loadData(): Promise<unknown> {
+		return structuredClone(this.data);
+	}
+	async saveData(data: unknown): Promise<void> {
+		this.data = structuredClone(data);
+	}
 	override onload(): void {}
 	override onunload(): void {}
 }
 
-export class PluginSettingTab {
-	app: App;
-	plugin?: Plugin | undefined;
-	containerEl: HTMLElement;
-	icon?: string;
+function evaluate<T>(value: T | (() => T)): T {
+	return typeof value === "function" ? (value as () => T)() : value;
+}
 
-	constructor(app: App, plugin?: Plugin) {
-		this.app = app;
-		this.plugin = plugin;
-		this.containerEl = document.createElement("div");
+export abstract class SettingTab {
+	icon = "";
+	containerEl = div("vertical-tab-content");
+	settingItems: SettingDefinitionItem[] = [];
+	private visible = false;
+	private readonly cleanups: (() => void)[] = [];
+	private readonly refreshers: (() => void)[] = [];
+	private readonly queries = new Map<string, string>();
+
+	constructor(public app: App) {}
+	getSettingDefinitions(): SettingDefinitionItem[] {
+		return [];
+	}
+	update(): void {
+		this.settingItems = this.getSettingDefinitions();
+		if (this.visible) this.render();
+	}
+	getControlValue(key: string): unknown {
+		return this.app.vault.getConfig(key);
+	}
+	setControlValue(key: string, value: unknown): void | Promise<void> {
+		this.app.vault.setConfig(key, value);
+	}
+	refreshDomState(): void {
+		for (const refresh of this.refreshers) refresh();
 	}
 
-	display(): void {}
-	hide(): void {}
-}
+	// Use this entry point when a plugin also has a legacy display() override.
+	show(): void {
+		if (this.display === SettingTab.prototype.display) return this.display();
+		this.settingItems = this.getSettingDefinitions();
+		if (this.settingItems.length) this.render();
+		else this.display();
+	}
+	display(): void {
+		this.visible = true;
+		this.update();
+	}
+	hide(): void {
+		this.visible = false;
+		this.clear();
+	}
+	private clear() {
+		for (const cleanup of this.cleanups.splice(0).reverse()) cleanup();
+		this.refreshers.length = 0;
+		this.containerEl.replaceChildren();
+	}
+	private render() {
+		this.visible = true;
+		this.clear();
+		const root = div("setting-page-content");
+		this.containerEl.append(root);
+		this.renderItems(root, this.settingItems);
+		this.refreshDomState();
+	}
+	private renderItems(container: HTMLElement, items: SettingDefinitionItem[]) {
+		let inline: SettingGroup | undefined;
+		items.forEach((item, index) => {
+			if ("type" in item && item.type !== "page") {
+				inline = undefined;
+				this.renderGroup(container, item, index);
+			} else {
+				inline ??= new SettingGroup(container);
+				this.renderRow(inline, item, index);
+			}
+		});
+	}
+	private renderGroup(
+		container: HTMLElement,
+		def: SettingDefinitionList | SettingDefinitionGroup,
+		index: number,
+	) {
+		const group = new SettingGroup(container);
+		if (def.heading) group.setHeading(def.heading);
+		if (def.cls) group.addClass(...def.cls.split(/\s+/));
+		this.refreshers.push(() => {
+			group.groupEl.hidden = evaluate(def.visible) === false;
+		});
+		for (const extra of def.extraButtons ?? []) group.addExtraButton(extra);
+		const key = def.id ?? def.heading ?? String(index);
+		const search = def.search;
+		if (search)
+			group.addSearch((input) =>
+				input
+					.setPlaceholder(search.placeholder ?? "")
+					.setValue(this.queries.get(key) ?? "")
+					.onChange((value) => {
+						this.queries.set(key, value);
+						this.refreshDomState();
+					}),
+			);
+		const items = def.items ?? [];
+		const list = def.type === "list" ? (def as SettingDefinitionList) : undefined;
+		if (list) {
+			group.addClass("mod-list");
+			if (!items.length && list.emptyState) group.listEl.append(list.emptyState);
+			const add = list.addItem;
+			if (add)
+				group.addExtraButton((b) =>
+					b
+						.setIcon("plus")
+						.setTooltip(add.name)
+						.onClick(() => add.action(b.extraSettingsEl)),
+				);
+		}
+		let dragged: number | undefined;
+		items.forEach((item, i) => {
+			const row = this.renderRow(group, item, i);
+			if (search && !("type" in item))
+				this.refreshers.push(() => {
+					const query = this.queries.get(key);
+					if (query && evaluate(item.searchable) !== false && !search.match(item, query))
+						row.settingEl.hidden = true;
+				});
+			const remove = list?.onDelete;
+			if (remove) {
+				row.addExtraButton((b) =>
+					b
+						.setIcon("trash")
+						.setTooltip("Delete")
+						.onClick(() => remove(i)),
+				);
+				row.settingEl.addEventListener("keydown", (event) => {
+					if (event.target === row.settingEl && ["Delete", "Backspace"].includes(event.key))
+						remove(i);
+				});
+			}
+			const reorder = list?.onReorder;
+			if (reorder) {
+				row.settingEl.draggable = true;
+				row.settingEl.addEventListener("dragstart", () => {
+					dragged = i;
+				});
+				row.settingEl.addEventListener("dragover", (event) => event.preventDefault());
+				row.settingEl.addEventListener("drop", () => {
+					if (dragged !== undefined && dragged !== i) reorder(dragged, i);
+				});
+				row.settingEl.addEventListener("dragend", () => {
+					dragged = undefined;
+				});
+			}
+		});
+	}
+	private renderRow(group: SettingGroup, item: SettingGroupItem, index: number) {
+		const row = new Setting(group.listEl).setName(item.name);
+		if (item.desc) row.setDesc(item.desc);
+		this.refreshers.push(() => {
+			row.settingEl.hidden = evaluate(item.visible) === false;
+		});
+		if ("type" in item) {
+			if (item.displayValue !== undefined || item.status !== undefined)
+				row.addDisplayValue((v) =>
+					v.setValue(evaluate(item.displayValue) ?? null).setStatus(evaluate(item.status) ?? null),
+				);
+			row.settingEl.addEventListener("click", () => this.openPage(item));
+		} else if (item.control) this.renderControl(row, item.control);
+		else if (item.render) {
+			const cleanup = item.render(row, group);
+			if (cleanup) this.cleanups.push(cleanup);
+		} else if (item.action) {
+			this.refreshers.push(() => {
+				row.setDisabled(evaluate(item.disabled) === true);
+			});
+			row.settingEl.addEventListener("click", () => {
+				if (!evaluate(item.disabled)) item.action(row.settingEl, index);
+			});
+		}
+		return row;
+	}
+	private openPage(item: SettingDefinitionPage) {
+		const page =
+			item.page?.() ?? new InlinePage((container) => this.renderItems(container, item.items ?? []));
+		page.title = item.name;
+		page.titlebarEl.textContent = item.name;
+		const previous = this.containerEl.lastElementChild;
+		if (previous instanceof HTMLElement) previous.hidden = true;
+		this.containerEl.append(page.rootEl);
+		this.cleanups.push(() => page.hide());
+		page.display();
+		this.refreshDomState();
+	}
+	private renderControl(row: Setting, control: SettingControl) {
+		const value = this.getControlValue(control.key) ?? control.defaultValue;
+		const text = typeof value === "string" || typeof value === "number" ? String(value) : "";
+		this.refreshers.push(() => {
+			row.setDisabled(evaluate(control.disabled) === true);
+		});
+		// Only the latest validation may change the row or save a value.
+		let revision = 0;
+		this.cleanups.push(() => {
+			revision++;
+		});
+		const apply = (candidate: string | boolean | number | null, persist = true) => {
+			const current = ++revision;
+			const finish = (message: string | void) => {
+				if (current !== revision) return;
+				row.setErrorMessage(message || null);
+				if (message || !persist) return;
+				const saving = this.setControlValue(control.key, candidate);
+				this.refreshDomState();
+				if (saving) void saving.then(() => this.refreshDomState());
+			};
+			let result: string | void | Promise<string | void>;
+			switch (control.type) {
+				case "toggle":
+					result = control.validate?.(Boolean(candidate));
+					break;
+				case "slider":
+				case "number":
+					result = control.validate?.(Number(candidate));
+					break;
+				default:
+					result = control.validate?.(String(candidate ?? ""));
+			}
+			if (result instanceof Promise) void result.then(finish);
+			else finish(result);
+		};
 
-export class TAbstractFile {
-	path = "";
-	name = "";
-	parent: TFolder | null = null;
-	vault: unknown;
-}
-
-export class TFile extends TAbstractFile {
-	basename = "";
-	extension = "";
-	stat = { ctime: 0, mtime: 0, size: 0 };
-
-	// path is optional so `new TFile()` followed by field assignment works
-	// (quickadd/podnotes patterns), while `new TFile("a/b.md")` parses the
-	// name/basename/extension (metaedit's faithful constructor).
-	constructor(path?: string) {
-		super();
-		if (path === undefined) return;
-		this.path = path;
-		const normalized = path.replace(/\\/g, "/");
-		const parts = normalized.split("/");
-		this.name = parts[parts.length - 1] ?? "";
-		const dotIndex = this.name.lastIndexOf(".");
-		if (dotIndex > -1) {
-			this.basename = this.name.slice(0, dotIndex);
-			this.extension = this.name.slice(dotIndex + 1);
-		} else {
-			this.basename = this.name;
-			this.extension = "";
+		switch (control.type) {
+			case "secret":
+				row.addComponent((el) => new SecretComponent(this.app, el).setValue(text).onChange(apply));
+				break;
+			case "toggle":
+				row.addToggle((c) => c.setValue(Boolean(value)).onChange(apply));
+				break;
+			case "slider":
+				row.addSlider((c) => {
+					c.setLimits(control.min, control.max, control.step)
+						.setValue(Number(value ?? control.min))
+						.onChange(apply);
+					if (control.displayFormat) c.setDisplayFormat(control.displayFormat);
+				});
+				break;
+			case "dropdown":
+				row.addDropdown((c) => c.addOptions(control.options).setValue(text).onChange(apply));
+				break;
+			case "textarea":
+				row.addTextArea((c) => {
+					c.setValue(text)
+						.setPlaceholder(control.placeholder ?? "")
+						.onChange(apply);
+					if (control.rows) c.inputEl.rows = control.rows;
+				});
+				break;
+			case "number":
+				row.addText((c) => {
+					c.inputEl.type = "number";
+					for (const key of ["min", "max", "step"] as const)
+						if (control[key] !== undefined) c.inputEl[key] = String(control[key]);
+					c.setPlaceholder(control.placeholder ?? "")
+						.setValue(text)
+						.onChange(() => apply(c.inputEl.valueAsNumber));
+				});
+				break;
+			default:
+				row.addText((c) => {
+					if (control.type === "color") c.inputEl.type = "color";
+					else c.setPlaceholder(control.placeholder ?? "");
+					c.setValue(text).onChange(apply);
+				});
+		}
+		if (control.validate) {
+			if (control.type === "toggle") apply(Boolean(value), false);
+			else if (control.type === "slider" || control.type === "number")
+				apply(Number(value ?? control.min ?? 0), false);
+			else apply(text, false);
 		}
 	}
 }
-
-export class TFolder extends TAbstractFile {
-	children: TAbstractFile[] = [];
-
-	isRoot(): boolean {
-		return this.path === "" || this.path === "/";
+class InlinePage extends SettingPage {
+	constructor(private readonly draw: (container: HTMLElement) => void) {
+		super();
+	}
+	override display(): void {
+		this.draw(this.containerEl);
 	}
 }
 
+export class PluginSettingTab extends SettingTab {
+	constructor(
+		app: App,
+		public plugin?: Plugin,
+	) {
+		super(app);
+	}
+	override getControlValue(key: string): unknown {
+		return (this.plugin?.settings as Record<string, unknown> | undefined)?.[key];
+	}
+	override setControlValue(key: string, value: unknown): void | Promise<void> {
+		if (!this.plugin?.settings) return;
+		const settings = this.plugin.settings as Record<string, unknown>;
+		settings[key] = value;
+		return this.plugin.saveData(settings);
+	}
+}
 export class WorkspaceLeaf {
 	view: unknown;
 	getViewState(): { state: Record<string, unknown> } {
@@ -795,11 +1226,13 @@ export class Modal {
 
 	constructor(app: App) {
 		this.app = app;
-		this.containerEl = document.createElement("div");
-		this.modalEl = document.createElement("div");
-		this.titleEl = document.createElement("div");
-		this.contentEl = document.createElement("div");
-		this.modalEl.appendChild(this.titleEl);
+		this.containerEl = div("modal-container");
+		this.modalEl = div("modal");
+		this.titleEl = div("modal-title");
+		this.contentEl = div("modal-content");
+		const header = div("modal-header");
+		header.append(this.titleEl);
+		this.modalEl.append(header);
 		this.modalEl.appendChild(this.contentEl);
 		this.containerEl.appendChild(this.modalEl);
 	}
@@ -825,6 +1258,74 @@ export class Modal {
 	// super.onOpen()/super.onClose().
 	onOpen(): void {}
 	onClose(): void {}
+}
+
+export class ConfirmationButton extends ButtonComponent {
+	private handler?: (evt: MouseEvent) => unknown;
+	static create(modal: ConfirmationModal): ConfirmationButton {
+		return new ConfirmationButton(modal);
+	}
+	private constructor(private readonly modal: ConfirmationModal) {
+		super(modal.buttonContainerEl);
+		this.buttonEl.addEventListener("click", async (evt) => {
+			if (!this.handler || !(await this.handler(evt))) this.modal.close();
+		});
+	}
+	override onClick(handler: (evt: MouseEvent) => unknown): this {
+		this.handler = handler;
+		return this;
+	}
+	setInitialFocus(): this {
+		this.modal.initialFocus = this.buttonEl;
+		return this;
+	}
+	setSecondary(): this {
+		this.buttonEl.classList.add("mod-secondary");
+		return this;
+	}
+	setCancel(): this {
+		this.buttonEl.classList.add("mod-cancel");
+		return this;
+	}
+}
+
+export class ConfirmationModal extends Modal {
+	buttonContainerEl = div("modal-button-container");
+	initialFocus?: HTMLButtonElement;
+	constructor(app: App) {
+		super(app);
+		const close = div("modal-header-button mod-raised clickable-icon");
+		setIcon(close, "x");
+		close.addEventListener("click", () => this.close());
+		this.modalEl.prepend(close);
+		this.modalEl.append(this.buttonContainerEl);
+	}
+	addClass(cls: string): this {
+		this.modalEl.classList.add(cls);
+		return this;
+	}
+	addCheckbox(label: string, cb: (value: boolean) => unknown): this {
+		const wrapper = document.createElement("label");
+		wrapper.className = "mod-checkbox";
+		const input = document.createElement("input");
+		input.type = "checkbox";
+		input.tabIndex = -1;
+		input.addEventListener("change", () => cb(input.checked));
+		wrapper.append(input, label);
+		this.buttonContainerEl.append(wrapper);
+		return this;
+	}
+	addButton(cb: (btn: ConfirmationButton) => unknown): this {
+		cb(ConfirmationButton.create(this));
+		return this;
+	}
+	addCancelButton(text = "Cancel"): this {
+		return this.addButton((b) => b.setButtonText(text).setCancel());
+	}
+	override open(): void {
+		super.open();
+		(this.initialFocus ?? this.buttonContainerEl.querySelector("button"))?.focus();
+	}
 }
 
 export interface FuzzyMatch<T> {
@@ -1168,18 +1669,6 @@ export function arrayBufferToBase64(buffer: ArrayBuffer): string {
 	return Buffer.from(buffer).toString("base64");
 }
 
-// Mirrors real Obsidian: convert separators to `/`, collapse repeats, trim edge
-// slashes, NFC-normalize, and return "/" for an emptied path. Deliberately does
-// NOT resolve `..`/`.` segments -- real normalizePath leaves them in place, so
-// resolving here would mask genuine path bugs in a consumer.
-export function normalizePath(path: string): string {
-	let result = path.replace(/([\\/])+/g, "/");
-	result = result.replace(/(^\/+|\/+$)/g, "");
-	result = result.normalize("NFC");
-	if (result === "") result = "/";
-	return result;
-}
-
 // Returns the path portion of a link, dropping the `#heading`/`#^block` subpath.
 export function getLinkpath(linktext: string): string {
 	const hashIndex = linktext.indexOf("#");
@@ -1370,17 +1859,33 @@ export const Platform = {
 	isSafari: false,
 };
 
-export class FileSystemAdapter {
-	private readonly basePath: string;
-	constructor(basePath = "/vault") {
-		this.basePath = basePath;
-	}
-	getBasePath(): string {
-		return this.basePath;
-	}
-	getFullPath(normalizedPath: string): string {
-		return `${this.basePath}/${normalizedPath}`.replace(/\/+/g, "/");
-	}
+export async function loadPixi(): Promise<any> {
+	const host = (typeof window === "undefined" ? globalThis : window) as typeof globalThis & {
+		PIXI?: unknown;
+	};
+	return (host.PIXI ??= {});
+}
+export type FrontmatterValue =
+	| string
+	| number
+	| boolean
+	| undefined
+	| null
+	| { [key: string]: FrontmatterValue }
+	| FrontmatterValue[];
+export type BasesConfigFileFilter =
+	| string
+	| { and: BasesConfigFileFilter[] }
+	| { or: BasesConfigFileFilter[] }
+	| { not: BasesConfigFileFilter[] };
+export interface BasesConfigFileView {
+	type: string;
+	name: string;
+	filters?: BasesConfigFileFilter;
+	groupBy?: object;
+	groupOrder?: FrontmatterValue[];
+	order?: string[];
+	summaries?: Record<string, string>;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1388,6 +1893,17 @@ export class FileSystemAdapter {
 /* -------------------------------------------------------------------------- */
 
 export default {
+	SettingTab,
+	ConfirmationButton,
+	ConfirmationModal,
+	DisplayValueComponent,
+	Events,
+	SecretStorage,
+	Workspace,
+	Vault,
+	FileManager,
+	TExternalFile,
+	loadPixi,
 	moment,
 	BaseComponent,
 	Component,
