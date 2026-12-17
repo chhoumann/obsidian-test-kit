@@ -1,5 +1,11 @@
 # obsidian-test-kit
 
+## 0.5.0
+
+### Minor Changes
+
+- e9cce8a: Use Obsidian 1.16 types, persist YAML edits in vault contents, and support component cleanup, plugin commands and requestUrl response accessors. Create files before editing them. Missing files now reject and metadata cache misses return null.
+
 ## 0.4.0
 
 ### Minor Changes
