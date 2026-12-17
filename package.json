@@ -20,7 +20,8 @@
     "url": "git+https://github.com/chhoumann/obsidian-test-kit.git"
   },
   "files": [
-    "dist"
+    "dist",
+    "THIRD_PARTY_NOTICES.txt"
   ],
   "type": "module",
   "sideEffects": [
@@ -73,7 +74,8 @@
     "test": "vp test run",
     "test:packed": "pnpm run build && bash tests/packed.sh",
     "test:watch": "vp test --watch",
-    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.vite.json",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.vite.json && pnpm run typecheck:obsidian",
+    "typecheck:obsidian": "tsc --noEmit -p tsconfig.conformance.json",
     "version-packages": "changeset version"
   },
   "devDependencies": {
@@ -82,17 +84,23 @@
     "@testing-library/jest-dom": "^8.0.0",
     "@types/node": "^22.20.5",
     "jsdom": "31.0.1",
+    "moment": "2.31.0",
     "obsidian": "1.16.0",
     "typescript": "^7.0.2",
     "vite": "npm:@voidzero-dev/vite-plus-core@8.4.0",
     "vite-plus": "1.9.0",
-    "vitest": "5.1.2"
+    "vitest": "5.1.2",
+    "yaml": "2.9.1"
   },
   "peerDependencies": {
     "@testing-library/jest-dom": ">=6.0.0",
+    "obsidian": ">=1.16.0",
     "vitest": ">=1.0.0"
   },
   "peerDependenciesMeta": {
+    "obsidian": {
+      "optional": true
+    },
     "@testing-library/jest-dom": {
       "optional": true
     },

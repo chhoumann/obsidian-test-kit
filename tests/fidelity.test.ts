@@ -92,7 +92,7 @@ describe("getLinkpath (faithful)", () => {
 // Documented divergences: these are intentionally simplified stand-ins. The
 // tests pin the stub's own behaviour so the divergence stays visible and does
 // not silently drift. Do NOT read these as real Obsidian semantics.
-describe("parseYaml (documented divergence: minimal parser)", () => {
+describe("parseYaml", () => {
 	it("handles the scalar/array/list subset it supports", () => {
 		const yaml = [
 			"title: Hello",

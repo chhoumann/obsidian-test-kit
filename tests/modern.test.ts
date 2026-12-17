@@ -130,6 +130,7 @@ it("supports external files without indexing them as vault notes", async () => {
 		{ vault } = new App();
 	expect(file).toBeInstanceOf(TFile);
 	expect(file.getRealPath()).toBe("/tmp/a.md");
+	await vault.adapter.writeBinary(file.getRealPath(), new ArrayBuffer(0));
 	await vault.appendBinary(file, new TextEncoder().encode("note").buffer);
 	expect(await vault.read(file)).toBe("note");
 	expect(vault.getFiles()).toEqual([]);

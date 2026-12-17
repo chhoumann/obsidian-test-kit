@@ -14,7 +14,7 @@ export default defineConfig({
 	lint: {
 		options: { typeAware: true, typeCheck: true },
 		// These tests are checked separately against the unpacked tarball.
-		ignorePatterns: ["consumer/*.test.ts"],
+		ignorePatterns: ["consumer/*.ts"],
 		overrides: [
 			// Obsidian exposes then() for chaining on BaseComponent and Setting.
 			{ files: ["src/stub.ts"], rules: { "unicorn/no-thenable": "off" } },
@@ -32,6 +32,12 @@ export default defineConfig({
 		],
 		format: ["esm"],
 		platform: "neutral",
+		inputOptions: { resolve: { mainFields: ["jsnext:main", "module", "main"] } },
+		deps: {
+			neverBundle: ["obsidian"],
+
+			onlyBundle: ["yaml", "moment"],
+		},
 		target: "node22",
 		dts: true,
 		sourcemap: true,

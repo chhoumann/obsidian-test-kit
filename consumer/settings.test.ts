@@ -14,7 +14,6 @@ import {
 	PluginSettingTab,
 	SecretComponent,
 	Setting,
-	type Plugin,
 	type SettingDefinitionItem,
 	type SettingSecretControl,
 } from "obsidian";
@@ -61,12 +60,11 @@ it("opens a registered plugin tab and its confirmation from the installed packag
 			];
 		}
 	}
-	const harness = new kit.Plugin();
-	const plugin = harness as unknown as Plugin;
+	const plugin = new kit.Plugin();
 	plugin.settings = {};
 	const tab = new Tab(plugin.app, plugin);
 	plugin.addSettingTab(tab);
-	expect(harness.settingTabs[0]).toBe(tab);
+	expect(plugin.settingTabs[0]).toBe(tab);
 	plugin.app.secretStorage.setSecret("linked", "private");
 	await tab.setControlValue("key", "linked");
 	expect(tab.getControlValue("key")).toBe("linked");
@@ -96,5 +94,5 @@ it("opens a registered plugin tab and its confirmation from the installed packag
 	confirm.click();
 	await Promise.resolve();
 	expect(modal.containerEl).not.toBeInTheDocument();
-	harness.unload();
+	plugin.unload();
 });
