@@ -16,14 +16,8 @@
  *    consumer's test via `vi.mock(... importActual ...)`.
  */
 
-import type {
-	SettingDefinitionItem,
-	SettingDefinitionGroup,
-	SettingDefinitionList,
-	SettingGroupItem,
-	SettingDefinitionPage,
-	SettingControl,
-} from "./settings-types.js";
+import { unsupported } from "./unsupported.js";
+import type * as Obsidian from "obsidian";
 import { Events, SecretStorage, type EventRef } from "./events.js";
 import {
 	TAbstractFile,
@@ -35,15 +29,55 @@ import {
 	FileSystemAdapter,
 	normalizePath,
 } from "./vault.js";
-import { createMoment } from "./moment.js";
+import { getFrontMatterInfo, parseYaml } from "./frontmatter.js";
+import { createMoment, type MomentFactory } from "./moment.js";
 
+export { getFrontMatterInfo, parseYaml };
 export * from "./events.js";
 export * from "./vault.js";
-export type * from "./settings-types.js";
+export type {
+	BasesConfigFileFilter,
+	BasesConfigFileView,
+	CliData,
+	CliFlag,
+	CliFlags,
+	CliHandler,
+	FrontMatterInfo,
+	FrontmatterValue,
+	FuzzyMatch,
+	PluginManifest,
+	RequestUrlParam,
+	RequestUrlResponse,
+	RequestUrlResponsePromise,
+	SettingControlBase,
+	SettingSecretControl,
+	SettingToggleControl,
+	SettingTextControl,
+	SettingTextAreaControl,
+	SettingDropdownControl,
+	SettingSliderControl,
+	SettingNumberControl,
+	SettingColorControl,
+	SettingFileControl,
+	SettingFolderControl,
+	SettingControl,
+	SettingDefinitionBase,
+	SettingDefinitionControl,
+	SettingDefinitionAction,
+	SettingDefinitionRender,
+	SettingDefinitionEmpty,
+	SettingDefinition,
+	SettingDefinitionPage,
+	SettingGroupItem,
+	SettingDefinitionGroup,
+	SettingDefinitionAddItem,
+	SettingDefinitionList,
+	SettingDefinitionItem,
+} from "obsidian";
 
 // Re-exported so consumers get `import { moment } from "obsidian"`. The setup
 // entry installs the same factory on `window.moment`; this export does NOT.
-export const moment = createMoment;
+export const moment: MomentFactory = createMoment;
 
 /* -------------------------------------------------------------------------- */
 /* Components                                                                 */
@@ -64,31 +98,60 @@ export class BaseComponent {
 }
 
 export class Component extends BaseComponent {
-	app?: App;
+	app?: Obsidian.App;
 	private cleanups: (() => unknown)[] = [];
+	private readonly children = new Set<Obsidian.Component>();
+	private loaded = false;
 	load(): void {
+		if (this.loaded) return;
+		this.loaded = true;
+		for (const child of this.children) child.load();
 		this.onload();
 	}
 	onload(): void {}
 	unload(): void {
-		this.onunload();
+		if (this.loaded) {
+			this.loaded = false;
+			this.onunload();
+		}
+		for (const child of this.children) child.unload();
+		this.children.clear();
 		for (const cleanup of this.cleanups.splice(0).reverse()) cleanup();
 	}
 	onunload(): void {}
-	addChild<T>(child: T): T {
+	addChild<T extends Obsidian.Component>(child: T): T {
+		if (!this.children.has(child)) {
+			this.children.add(child);
+			if (this.loaded) child.load();
+		}
 		return child;
 	}
-	removeChild<T>(child: T): T {
+	removeChild<T extends Obsidian.Component>(child: T): T {
+		if (this.children.delete(child)) child.unload();
 		return child;
 	}
-	register(cb: () => unknown): void {
+	register(cb: Parameters<Obsidian.Component["register"]>[0]): void {
 		this.cleanups.push(cb);
 	}
-	registerEvent(ref: EventRef): void {
-		this.register(() => ref.e.offref(ref));
+	registerEvent(ref: Obsidian.EventRef): void {
+		const event = ref as EventRef;
+		this.register(() => event.e.offref(event));
 	}
-	registerDomEvent(): void {}
+	registerDomEvent: Obsidian.Component["registerDomEvent"] = (
+		el: EventTarget,
+		type: string,
+		callback: (event: never) => unknown,
+		options?: boolean | AddEventListenerOptions,
+	) => {
+		const listener = callback as EventListener;
+		el.addEventListener(type, listener, options);
+		this.register(() => el.removeEventListener(type, listener, options));
+	};
 	registerInterval(id: number): number {
+		this.register(() => {
+			if (typeof window !== "undefined") window.clearInterval(id);
+			else clearInterval(id);
+		});
 		return id;
 	}
 }
@@ -156,7 +219,21 @@ export class ButtonComponent extends BaseComponent {
 	}
 }
 
-export class ToggleComponent extends BaseComponent {
+abstract class ValueComponent<T> extends BaseComponent {
+	abstract getValue(): T;
+	abstract setValue(value: T): this;
+	registerOptionListener(listeners: Record<string, (value?: T) => T>, key: string): this {
+		listeners[key] = (value) => {
+			if (value !== undefined) this.setValue(value);
+			return this.getValue();
+		};
+		return this;
+	}
+}
+export class ToggleComponent extends ValueComponent<boolean> {
+	onClick() {
+		this.toggleEl.click();
+	}
 	toggleEl: HTMLInputElement;
 
 	constructor(containerEl: HTMLElement) {
@@ -185,7 +262,7 @@ export class ToggleComponent extends BaseComponent {
 	}
 }
 
-export class DropdownComponent extends BaseComponent {
+export class DropdownComponent extends ValueComponent<string> {
 	selectEl: HTMLSelectElement;
 
 	constructor(containerEl: HTMLElement) {
@@ -232,7 +309,7 @@ export class DropdownComponent extends BaseComponent {
 	}
 }
 
-export class SliderComponent extends BaseComponent {
+export class SliderComponent extends ValueComponent<number> {
 	sliderEl: HTMLInputElement;
 	private format: (value: number) => string = String;
 	private valueEl = document.createElement("span");
@@ -248,9 +325,14 @@ export class SliderComponent extends BaseComponent {
 		this.refresh();
 	}
 
-	setLimits(min: number, max: number, step = 1): this {
-		this.sliderEl.min = String(min);
-		this.sliderEl.max = String(max);
+	private instant = true;
+	setInstant(instant: boolean): this {
+		this.instant = instant;
+		return this;
+	}
+	setLimits(min: number | null, max: number | null, step: number | "any" = 1): this {
+		this.sliderEl.min = min === null ? "" : String(min);
+		this.sliderEl.max = max === null ? "" : String(max);
 		this.sliderEl.step = String(step);
 		this.refresh();
 		return this;
@@ -282,12 +364,17 @@ export class SliderComponent extends BaseComponent {
 	}
 
 	onChange(cb: (value: number) => void): this {
-		this.sliderEl.addEventListener("input", () => cb(Number(this.sliderEl.value)));
+		this.sliderEl.addEventListener("input", () => {
+			if (this.instant) cb(this.getValue());
+		});
+		this.sliderEl.addEventListener("change", () => {
+			if (!this.instant) cb(this.getValue());
+		});
 		return this;
 	}
 }
 
-export class TextComponent extends BaseComponent {
+export class TextComponent extends ValueComponent<string> {
 	inputEl: HTMLInputElement;
 
 	constructor(containerEl: HTMLElement) {
@@ -324,9 +411,12 @@ export class TextComponent extends BaseComponent {
 		this.inputEl.addEventListener("input", () => cb(this.inputEl.value));
 		return this;
 	}
+	onChanged(): void {
+		this.inputEl.dispatchEvent(new Event("input", { bubbles: true }));
+	}
 }
 
-export class TextAreaComponent extends BaseComponent {
+export class TextAreaComponent extends ValueComponent<string> {
 	inputEl: HTMLTextAreaElement;
 
 	constructor(containerEl: HTMLElement) {
@@ -357,6 +447,9 @@ export class TextAreaComponent extends BaseComponent {
 		this.inputEl.addEventListener("input", () => cb(this.inputEl.value));
 		return this;
 	}
+	onChanged(): void {
+		this.inputEl.dispatchEvent(new Event("input", { bubbles: true }));
+	}
 }
 
 export class SecretComponent extends BaseComponent {
@@ -367,7 +460,7 @@ export class SecretComponent extends BaseComponent {
 	private change?: (value: string | null) => unknown;
 
 	constructor(
-		private readonly app: App,
+		private readonly app: Obsidian.App,
 		containerEl: HTMLElement,
 	) {
 		super();
@@ -509,10 +602,6 @@ export class SearchComponent extends TextComponent {
 			this.inputEl.focus();
 		});
 	}
-
-	onChanged(): void {
-		this.inputEl.dispatchEvent(new Event("input", { bubbles: true }));
-	}
 }
 
 export class ExtraButtonComponent extends BaseComponent {
@@ -552,6 +641,20 @@ export class ExtraButtonComponent extends BaseComponent {
 }
 
 export class Setting {
+	clear(): this {
+		this.components.length = 0;
+		this.controlEl.replaceChildren();
+		return this;
+	}
+	addMomentFormat(_cb: Parameters<Obsidian.Setting["addMomentFormat"]>[0]): this {
+		throw new Error("Moment format controls are unsupported");
+	}
+	addColorPicker(_cb: Parameters<Obsidian.Setting["addColorPicker"]>[0]): this {
+		throw new Error("Color picker controls are unsupported");
+	}
+	addProgressBar(_cb: Parameters<Obsidian.Setting["addProgressBar"]>[0]): this {
+		throw new Error("Progress bars are unsupported");
+	}
 	settingEl: HTMLElement;
 	infoEl: HTMLElement;
 	nameEl: HTMLElement;
@@ -732,58 +835,139 @@ export class SettingGroup {
 /* App, Plugin, Views                                                         */
 /* -------------------------------------------------------------------------- */
 
-export interface CliData {
-	[key: string]: string;
-}
-export interface CliFlag {
-	value?: string;
-	description: string;
-	required?: boolean;
-}
-export type CliFlags = Record<string, CliFlag>;
-export type CliHandler = (params: CliData) => string | Promise<string>;
-
 export class Workspace extends Events {
-	override on(
-		name: "property-menu",
-		callback: (menu: Menu, properties: string[], source: string) => unknown,
-		ctx?: unknown,
-	): EventRef;
-	override on(name: string, callback: (...args: unknown[]) => unknown, ctx?: unknown): EventRef;
-	override on(name: string, callback: (...args: never[]) => unknown, ctx?: unknown): EventRef {
-		return super.on(name, callback as (...args: unknown[]) => unknown, ctx);
+	declare leftSplit: Obsidian.Workspace["leftSplit"];
+	declare rightSplit: Obsidian.Workspace["rightSplit"];
+	declare leftRibbon: Obsidian.Workspace["leftRibbon"];
+	declare rightRibbon: Obsidian.Workspace["rightRibbon"];
+	declare rootSplit: Obsidian.Workspace["rootSplit"];
+	declare containerEl: Obsidian.Workspace["containerEl"];
+	declare requestSaveLayout: Obsidian.Workspace["requestSaveLayout"];
+	changeLayout: Obsidian.Workspace["changeLayout"] = unsupported("Workspace.changeLayout");
+	getLayout: Obsidian.Workspace["getLayout"] = unsupported("Workspace.getLayout");
+	createLeafInParent: Obsidian.Workspace["createLeafInParent"] = unsupported(
+		"Workspace.createLeafInParent",
+	);
+	createLeafBySplit: Obsidian.Workspace["createLeafBySplit"] = unsupported(
+		"Workspace.createLeafBySplit",
+	);
+	splitActiveLeaf: Obsidian.Workspace["splitActiveLeaf"] = unsupported("Workspace.splitActiveLeaf");
+	duplicateLeaf: Obsidian.Workspace["duplicateLeaf"] = unsupported("Workspace.duplicateLeaf");
+	getUnpinnedLeaf: Obsidian.Workspace["getUnpinnedLeaf"] = unsupported("Workspace.getUnpinnedLeaf");
+	moveLeafToPopout: Obsidian.Workspace["moveLeafToPopout"] = unsupported(
+		"Workspace.moveLeafToPopout",
+	);
+	openPopoutLeaf: Obsidian.Workspace["openPopoutLeaf"] = unsupported("Workspace.openPopoutLeaf");
+	openLinkText: Obsidian.Workspace["openLinkText"] = unsupported("Workspace.openLinkText");
+	getLeafById: Obsidian.Workspace["getLeafById"] = unsupported("Workspace.getLeafById");
+	getGroupLeaves: Obsidian.Workspace["getGroupLeaves"] = unsupported("Workspace.getGroupLeaves");
+	getMostRecentLeaf: Obsidian.Workspace["getMostRecentLeaf"] = unsupported(
+		"Workspace.getMostRecentLeaf",
+	);
+	getLeftLeaf: Obsidian.Workspace["getLeftLeaf"] = unsupported("Workspace.getLeftLeaf");
+	getRightLeaf: Obsidian.Workspace["getRightLeaf"] = unsupported("Workspace.getRightLeaf");
+	ensureSideLeaf: Obsidian.Workspace["ensureSideLeaf"] = unsupported("Workspace.ensureSideLeaf");
+	iterateAllLeaves: Obsidian.Workspace["iterateAllLeaves"] = unsupported(
+		"Workspace.iterateAllLeaves",
+	);
+	detachLeavesOfType: Obsidian.Workspace["detachLeavesOfType"] = unsupported(
+		"Workspace.detachLeavesOfType",
+	);
+	revealLeaf: Obsidian.Workspace["revealLeaf"] = unsupported("Workspace.revealLeaf");
+	updateOptions: Obsidian.Workspace["updateOptions"] = unsupported("Workspace.updateOptions");
+	handleLinkContextMenu: Obsidian.Workspace["handleLinkContextMenu"] = unsupported(
+		"Workspace.handleLinkContextMenu",
+	);
+	activeLeaf: Obsidian.WorkspaceLeaf | null = null;
+	activeEditor: Obsidian.MarkdownFileInfo | null = null;
+	layoutReady = true;
+	onLayoutReady(callback: () => unknown) {
+		callback();
 	}
-	getActiveViewOfType = () => undefined;
+
+	declare on: Obsidian.Workspace["on"] & Events["on"];
+	getActiveViewOfType = () => null;
 	getActiveFile = () => null;
-	getLeaf = () => ({});
+	getLeaf = () => new WorkspaceLeaf();
 	getLeavesOfType = () => [];
-	setActiveLeaf = () => {};
+	setActiveLeaf: Obsidian.Workspace["setActiveLeaf"] = (leaf) => {
+		this.activeLeaf = leaf;
+	};
 	iterateRootLeaves = () => {};
 	getLastOpenFiles = () => [];
 }
 
+class Commands {
+	commands: Record<string, Obsidian.Command> = Object.create(null);
+	editorCommands = {};
+	findCommand(id: string) {
+		return this.commands[id];
+	}
+	executeCommandById(id: string): boolean {
+		const command = this.findCommand(id);
+		if (command?.checkCallback) return command.checkCallback(false) === true;
+		if (!command?.callback) return false;
+		command.callback();
+		return true;
+	}
+}
+class MetadataCache extends Events {
+	declare on: Obsidian.MetadataCache["on"] & Events["on"];
+	resolvedLinks: Obsidian.MetadataCache["resolvedLinks"] = {};
+	unresolvedLinks: Obsidian.MetadataCache["unresolvedLinks"] = {};
+	constructor(private app: App) {
+		super();
+	}
+	getFileCache(file: Obsidian.TFile) {
+		return this.getCache(file.path);
+	}
+	getCache(path: string) {
+		return this.app.fileManager.cacheFor(path);
+	}
+	isUserIgnored() {
+		return false;
+	}
+	getFirstLinkpathDest(path: string) {
+		const { vault } = this.app;
+		return vault.getFileByPath(path) ?? vault.getFileByPath(path + ".md");
+	}
+	fileToLinktext(file: { basename?: string } | null) {
+		return file?.basename ?? "";
+	}
+}
+
 export class App {
+	lastEvent = null;
+	renderContext = { hoverPopover: null };
+	isDarkMode() {
+		return typeof document !== "undefined" && document.body.classList.contains("theme-dark");
+	}
+	private localStorage = new Map<string, unknown>();
+	loadLocalStorage(key: string) {
+		return this.localStorage.get(key) ?? null;
+	}
+	saveLocalStorage(key: string, value: unknown) {
+		if (value === null) this.localStorage.delete(key);
+		else this.localStorage.set(key, value);
+	}
 	readonly cliHandlers = new Map<
 		string,
-		{ description: string; flags: CliFlags | null; handler: CliHandler }
+		{ description: string; flags: Obsidian.CliFlags | null; handler: Obsidian.CliHandler }
 	>();
 	secretStorage = new SecretStorage();
 	workspace = new Workspace();
 	vault = new Vault();
 	fileManager = new FileManager(this.vault);
-	metadataCache = Object.assign(new Events(), {
-		getFileCache: (file: TFile) => this.fileManager.cacheFor(file.path),
-		getCache: (path: string) => this.fileManager.cacheFor(path),
-		isUserIgnored: () => false,
-		fileToLinktext: (file: { basename?: string } | null) => file?.basename ?? "",
-	});
-	commands: Record<string, unknown> = {
-		commands: {},
-		editorCommands: {},
-		findCommand: () => undefined,
-		executeCommandById: () => false,
+	metadataCache = new MetadataCache(this);
+	commands = new Commands();
+	private scopes: Obsidian.Scope[] = [];
+	keymap = {
+		pushScope: (scope: Obsidian.Scope) => this.scopes.push(scope),
+		popScope: (scope: Obsidian.Scope) => {
+			const index = this.scopes.lastIndexOf(scope);
+			if (index >= 0) this.scopes.splice(index, 1);
+		},
 	};
-	keymap: Record<string, unknown> = {};
 	scope: Scope = new Scope();
 	plugins: Record<string, unknown> = {
 		plugins: {},
@@ -792,19 +976,38 @@ export class App {
 	};
 }
 
-export interface PluginManifest {
-	id: string;
-	name: string;
-	version: string;
-	minAppVersion: string;
-	dir: string;
-}
-
 export class Plugin extends Component {
+	registerView: Obsidian.Plugin["registerView"] = unsupported("Plugin.registerView");
+	registerHoverLinkSource: Obsidian.Plugin["registerHoverLinkSource"] = unsupported(
+		"Plugin.registerHoverLinkSource",
+	);
+	registerExtensions: Obsidian.Plugin["registerExtensions"] = unsupported(
+		"Plugin.registerExtensions",
+	);
+	registerPropertyType: Obsidian.Plugin["registerPropertyType"] = unsupported(
+		"Plugin.registerPropertyType",
+	);
+	registerMarkdownPostProcessor: Obsidian.Plugin["registerMarkdownPostProcessor"] = unsupported(
+		"Plugin.registerMarkdownPostProcessor",
+	);
+	registerMarkdownCodeBlockProcessor: Obsidian.Plugin["registerMarkdownCodeBlockProcessor"] =
+		unsupported("Plugin.registerMarkdownCodeBlockProcessor");
+	registerBasesView: Obsidian.Plugin["registerBasesView"] = unsupported("Plugin.registerBasesView");
+	registerEditorExtension: Obsidian.Plugin["registerEditorExtension"] = unsupported(
+		"Plugin.registerEditorExtension",
+	);
+	registerObsidianProtocolHandler: Obsidian.Plugin["registerObsidianProtocolHandler"] = unsupported(
+		"Plugin.registerObsidianProtocolHandler",
+	);
+	registerEditorSuggest: Obsidian.Plugin["registerEditorSuggest"] = unsupported(
+		"Plugin.registerEditorSuggest",
+	);
+	onUserEnable(): void {}
 	override app: App;
-	manifest: PluginManifest;
+	manifest: Obsidian.PluginManifest;
 
-	constructor(app?: App, manifest?: Partial<PluginManifest>) {
+	constructor(app?: Obsidian.App, manifest?: Partial<Obsidian.PluginManifest>);
+	constructor(app?: App, manifest?: Partial<Obsidian.PluginManifest>) {
 		super();
 		this.app = app ?? new App();
 		this.manifest = {
@@ -813,23 +1016,55 @@ export class Plugin extends Component {
 			version: "0.0.0",
 			minAppVersion: "0.0.0",
 			dir: "",
+			author: "",
+			description: "",
 			...manifest,
 		};
 	}
 
-	addRibbonIcon(): HTMLElement | { addClass(): void; setAttr(): void } {
-		if (typeof document !== "undefined") return document.createElement("div");
+	addRibbonIcon(
+		icon?: string,
+		title?: string,
+		callback?: (evt: MouseEvent) => unknown,
+	): HTMLElement;
+	addRibbonIcon(
+		icon?: string,
+		title?: string,
+		callback?: (evt: MouseEvent) => unknown,
+	): HTMLElement | { addClass(): void; setAttr(): void } {
+		if (typeof document !== "undefined") {
+			const element = div("side-dock-ribbon-action");
+			if (icon) setIcon(element, icon);
+			if (title) setTooltip(element, title);
+			if (callback) this.registerDomEvent(element, "click", callback);
+			return element;
+		}
 		return { addClass() {}, setAttr() {} };
 	}
+	addStatusBarItem(): HTMLElement;
 	addStatusBarItem(): HTMLElement | Record<string, never> {
 		if (typeof document !== "undefined") return document.createElement("div");
 		return {};
 	}
-	addCommand<T extends object>(command: T): T {
-		return command;
+	addCommand(command: Obsidian.Command): Obsidian.Command {
+		const id = this.commandId(command.id);
+		const entry = { ...command, id };
+		const registry = this.app.commands.commands;
+		registry[id] = entry;
+		this.register(() => {
+			if (registry[id] === entry) delete registry[id];
+		});
+		return entry;
+	}
+	private commandId(id: string) {
+		return this.manifest.id ? this.manifest.id + ":" + id : id;
+	}
+	removeCommand(id: string) {
+		delete this.app.commands.commands[this.commandId(id)];
 	}
 	settings?: unknown;
 	readonly settingTabs: PluginSettingTab[] = [];
+	addSettingTab(tab: Obsidian.PluginSettingTab): void;
 	addSettingTab(tab: PluginSettingTab): void {
 		tab.update();
 		this.settingTabs.push(tab);
@@ -842,8 +1077,8 @@ export class Plugin extends Component {
 	registerCliHandler(
 		command: string,
 		description: string,
-		flags: CliFlags | null,
-		handler: CliHandler,
+		flags: Obsidian.CliFlags | null,
+		handler: Obsidian.CliHandler,
 	): void {
 		const registry = this.app.cliHandlers;
 		if (registry.has(command)) throw new Error(`CLI command already registered: ${command}`);
@@ -868,14 +1103,14 @@ function evaluate<T>(value: T | (() => T)): T {
 export abstract class SettingTab {
 	icon = "";
 	containerEl = div("vertical-tab-content");
-	settingItems: SettingDefinitionItem[] = [];
+	settingItems: Obsidian.SettingDefinitionItem[] = [];
 	private visible = false;
 	private readonly cleanups: (() => void)[] = [];
 	private readonly refreshers: (() => void)[] = [];
 	private readonly queries = new Map<string, string>();
 
-	constructor(public app: App) {}
-	getSettingDefinitions(): SettingDefinitionItem[] {
+	constructor(public app: App = new App()) {}
+	getSettingDefinitions(): Obsidian.SettingDefinitionItem[] {
 		return [];
 	}
 	update(): void {
@@ -920,7 +1155,7 @@ export abstract class SettingTab {
 		this.renderItems(root, this.settingItems);
 		this.refreshDomState();
 	}
-	private renderItems(container: HTMLElement, items: SettingDefinitionItem[]) {
+	private renderItems(container: HTMLElement, items: Obsidian.SettingDefinitionItem[]) {
 		let inline: SettingGroup | undefined;
 		items.forEach((item, index) => {
 			if ("type" in item && item.type !== "page") {
@@ -934,7 +1169,7 @@ export abstract class SettingTab {
 	}
 	private renderGroup(
 		container: HTMLElement,
-		def: SettingDefinitionList | SettingDefinitionGroup,
+		def: Obsidian.SettingDefinitionList | Obsidian.SettingDefinitionGroup,
 		index: number,
 	) {
 		const group = new SettingGroup(container);
@@ -957,7 +1192,7 @@ export abstract class SettingTab {
 					}),
 			);
 		const items = def.items ?? [];
-		const list = def.type === "list" ? (def as SettingDefinitionList) : undefined;
+		const list = def.type === "list" ? (def as Obsidian.SettingDefinitionList) : undefined;
 		if (list) {
 			group.addClass("mod-list");
 			if (!items.length && list.emptyState) group.listEl.append(list.emptyState);
@@ -1008,7 +1243,7 @@ export abstract class SettingTab {
 			}
 		});
 	}
-	private renderRow(group: SettingGroup, item: SettingGroupItem, index: number) {
+	private renderRow(group: SettingGroup, item: Obsidian.SettingGroupItem, index: number) {
 		const row = new Setting(group.listEl).setName(item.name);
 		if (item.desc) row.setDesc(item.desc);
 		this.refreshers.push(() => {
@@ -1034,7 +1269,7 @@ export abstract class SettingTab {
 		}
 		return row;
 	}
-	private openPage(item: SettingDefinitionPage) {
+	private openPage(item: Obsidian.SettingDefinitionPage) {
 		const page =
 			item.page?.() ?? new InlinePage((container) => this.renderItems(container, item.items ?? []));
 		page.title = item.name;
@@ -1046,7 +1281,7 @@ export abstract class SettingTab {
 		page.display();
 		this.refreshDomState();
 	}
-	private renderControl(row: Setting, control: SettingControl) {
+	private renderControl(row: Setting, control: Obsidian.SettingControl) {
 		const value = this.getControlValue(control.key) ?? control.defaultValue;
 		const text = typeof value === "string" || typeof value === "number" ? String(value) : "";
 		this.refreshers.push(() => {
@@ -1119,12 +1354,18 @@ export abstract class SettingTab {
 						.onChange(() => apply(c.inputEl.valueAsNumber));
 				});
 				break;
-			default:
+			case "text":
+			case "color":
+			case "file":
+			case "folder":
 				row.addText((c) => {
 					if (control.type === "color") c.inputEl.type = "color";
 					else c.setPlaceholder(control.placeholder ?? "");
 					c.setValue(text).onChange(apply);
 				});
+				break;
+			default:
+				throw new Error("Unsupported setting control: " + JSON.stringify(control satisfies never));
 		}
 		if (control.validate) {
 			if (control.type === "toggle") apply(Boolean(value), false);
@@ -1144,9 +1385,10 @@ class InlinePage extends SettingPage {
 }
 
 export class PluginSettingTab extends SettingTab {
+	constructor(app: Obsidian.App, plugin?: Obsidian.Plugin);
 	constructor(
 		app: App,
-		public plugin?: Plugin,
+		public plugin?: Obsidian.Plugin,
 	) {
 		super(app);
 	}
@@ -1160,21 +1402,65 @@ export class PluginSettingTab extends SettingTab {
 		return this.plugin.saveData(settings);
 	}
 }
-export class WorkspaceLeaf {
-	view: unknown;
-	getViewState(): { state: Record<string, unknown> } {
-		return { state: {} };
+export class WorkspaceLeaf extends Events {
+	declare parent: Obsidian.WorkspaceLeaf["parent"];
+	declare view: Obsidian.WorkspaceLeaf["view"];
+	getRoot: Obsidian.WorkspaceLeaf["getRoot"] = unsupported("WorkspaceLeaf.getRoot");
+	getContainer: Obsidian.WorkspaceLeaf["getContainer"] = unsupported("WorkspaceLeaf.getContainer");
+	open: Obsidian.WorkspaceLeaf["open"] = unsupported("WorkspaceLeaf.open");
+	loadIfDeferred: Obsidian.WorkspaceLeaf["loadIfDeferred"] = unsupported(
+		"WorkspaceLeaf.loadIfDeferred",
+	);
+	getEphemeralState: Obsidian.WorkspaceLeaf["getEphemeralState"] = unsupported(
+		"WorkspaceLeaf.getEphemeralState",
+	);
+	setEphemeralState: Obsidian.WorkspaceLeaf["setEphemeralState"] = unsupported(
+		"WorkspaceLeaf.setEphemeralState",
+	);
+	togglePinned: Obsidian.WorkspaceLeaf["togglePinned"] = unsupported("WorkspaceLeaf.togglePinned");
+	setPinned: Obsidian.WorkspaceLeaf["setPinned"] = unsupported("WorkspaceLeaf.setPinned");
+	setGroupMember: Obsidian.WorkspaceLeaf["setGroupMember"] = unsupported(
+		"WorkspaceLeaf.setGroupMember",
+	);
+	setGroup: Obsidian.WorkspaceLeaf["setGroup"] = unsupported("WorkspaceLeaf.setGroup");
+	getIcon: Obsidian.WorkspaceLeaf["getIcon"] = unsupported("WorkspaceLeaf.getIcon");
+	getDisplayText: Obsidian.WorkspaceLeaf["getDisplayText"] = unsupported(
+		"WorkspaceLeaf.getDisplayText",
+	);
+	onResize: Obsidian.WorkspaceLeaf["onResize"] = unsupported("WorkspaceLeaf.onResize");
+	declare on: Obsidian.WorkspaceLeaf["on"] & Events["on"];
+	hoverPopover = null;
+	isDeferred = false;
+	getViewState(): Obsidian.ViewState {
+		return { type: "empty", state: {} };
 	}
-	setViewState(): void {}
-	openFile(): void {}
+	async setViewState(): Promise<void> {}
+	async openFile(): Promise<void> {}
 	detach(): void {}
 }
 
+// The protected hooks are nominal. Inherit their identity from the types-only
+// API while implementing the class locally.
+// oxlint-disable-next-line typescript/no-unsafe-declaration-merging
+export interface View extends Obsidian.View {}
+// oxlint-disable-next-line typescript/no-unsafe-declaration-merging
 export class View extends Component {
-	leaf?: WorkspaceLeaf | undefined;
-	constructor(leaf?: WorkspaceLeaf) {
+	declare containerEl: Obsidian.View["containerEl"];
+	getState: Obsidian.View["getState"] = unsupported("View.getState");
+	setState: Obsidian.View["setState"] = unsupported("View.setState");
+	getEphemeralState: Obsidian.View["getEphemeralState"] = unsupported("View.getEphemeralState");
+	setEphemeralState: Obsidian.View["setEphemeralState"] = unsupported("View.setEphemeralState");
+	onResize: Obsidian.View["onResize"] = unsupported("View.onResize");
+	onPaneMenu: Obsidian.View["onPaneMenu"] = unsupported("View.onPaneMenu");
+	icon = "";
+	navigation = false;
+	scope = null;
+	getIcon() {
+		return this.icon;
+	}
+	override app = new App();
+	constructor(public leaf: Obsidian.WorkspaceLeaf = new WorkspaceLeaf()) {
 		super();
-		this.leaf = leaf;
 	}
 	getViewType(): string {
 		return "";
@@ -1185,30 +1471,77 @@ export class View extends Component {
 	async onOpen(): Promise<void> {}
 	async onClose(): Promise<void> {}
 }
-
 export class ItemView extends View {
-	getIcon(): string {
+	declare contentEl: Obsidian.ItemView["contentEl"];
+	addAction: Obsidian.ItemView["addAction"] = unsupported("ItemView.addAction");
+
+	override getIcon(): string {
 		return "";
 	}
 }
-
 export class FileView extends ItemView {
-	file?: TFile;
+	onLoadFile: Obsidian.FileView["onLoadFile"] = unsupported("FileView.onLoadFile");
+	onUnloadFile: Obsidian.FileView["onUnloadFile"] = unsupported("FileView.onUnloadFile");
+	onRename: Obsidian.FileView["onRename"] = unsupported("FileView.onRename");
+	canAcceptExtension: Obsidian.FileView["canAcceptExtension"] = unsupported(
+		"FileView.canAcceptExtension",
+	);
+	allowNoFile = false;
+	file: Obsidian.TFile | null = null;
 }
-
+class Editor {
+	refresh: Obsidian.Editor["refresh"] = unsupported("Editor.refresh");
+	getLine: Obsidian.Editor["getLine"] = unsupported("Editor.getLine");
+	setLine: Obsidian.Editor["setLine"] = unsupported("Editor.setLine");
+	lineCount: Obsidian.Editor["lineCount"] = unsupported("Editor.lineCount");
+	lastLine: Obsidian.Editor["lastLine"] = unsupported("Editor.lastLine");
+	getSelection: Obsidian.Editor["getSelection"] = unsupported("Editor.getSelection");
+	somethingSelected: Obsidian.Editor["somethingSelected"] = unsupported("Editor.somethingSelected");
+	getRange: Obsidian.Editor["getRange"] = unsupported("Editor.getRange");
+	replaceRange: Obsidian.Editor["replaceRange"] = unsupported("Editor.replaceRange");
+	listSelections: Obsidian.Editor["listSelections"] = unsupported("Editor.listSelections");
+	setSelection: Obsidian.Editor["setSelection"] = unsupported("Editor.setSelection");
+	setSelections: Obsidian.Editor["setSelections"] = unsupported("Editor.setSelections");
+	focus: Obsidian.Editor["focus"] = unsupported("Editor.focus");
+	blur: Obsidian.Editor["blur"] = unsupported("Editor.blur");
+	hasFocus: Obsidian.Editor["hasFocus"] = unsupported("Editor.hasFocus");
+	getScrollInfo: Obsidian.Editor["getScrollInfo"] = unsupported("Editor.getScrollInfo");
+	scrollTo: Obsidian.Editor["scrollTo"] = unsupported("Editor.scrollTo");
+	scrollIntoView: Obsidian.Editor["scrollIntoView"] = unsupported("Editor.scrollIntoView");
+	undo: Obsidian.Editor["undo"] = unsupported("Editor.undo");
+	redo: Obsidian.Editor["redo"] = unsupported("Editor.redo");
+	exec: Obsidian.Editor["exec"] = unsupported("Editor.exec");
+	transaction: Obsidian.Editor["transaction"] = unsupported("Editor.transaction");
+	wordAt: Obsidian.Editor["wordAt"] = unsupported("Editor.wordAt");
+	posToOffset: Obsidian.Editor["posToOffset"] = unsupported("Editor.posToOffset");
+	offsetToPos: Obsidian.Editor["offsetToPos"] = unsupported("Editor.offsetToPos");
+	processLines: Obsidian.Editor["processLines"] = unsupported("Editor.processLines");
+	getDoc() {
+		return this;
+	}
+	getCursor() {
+		return { line: 0, ch: 0 };
+	}
+	replaceSelection() {}
+	setCursor() {}
+	getValue() {
+		return "";
+	}
+	setValue() {}
+}
 export class MarkdownView extends FileView {
-	editor = {
-		getCursor() {
-			return { line: 0, ch: 0 };
-		},
-		replaceSelection() {},
-		setCursor() {},
-		getValue() {
-			return "";
-		},
-		setValue() {},
-	};
-	getMode(): string {
+	declare previewMode: Obsidian.MarkdownView["previewMode"];
+	declare currentMode: Obsidian.MarkdownView["currentMode"];
+	getViewData: Obsidian.MarkdownView["getViewData"] = unsupported("MarkdownView.getViewData");
+	clear: Obsidian.MarkdownView["clear"] = unsupported("MarkdownView.clear");
+	setViewData: Obsidian.MarkdownView["setViewData"] = unsupported("MarkdownView.setViewData");
+	showSearch: Obsidian.MarkdownView["showSearch"] = unsupported("MarkdownView.showSearch");
+	requestSave: Obsidian.MarkdownView["requestSave"] = unsupported("MarkdownView.requestSave");
+	save: Obsidian.MarkdownView["save"] = unsupported("MarkdownView.save");
+	hoverPopover = null;
+	data = "";
+	editor = new Editor();
+	getMode(): Obsidian.MarkdownViewModeType {
 		return "source";
 	}
 }
@@ -1218,13 +1551,27 @@ export class MarkdownView extends FileView {
 /* -------------------------------------------------------------------------- */
 
 export class Modal {
-	app: App;
+	scope = new Scope();
+	shouldRestoreSelection = true;
+	private closeCallback?: () => unknown;
+	setCloseCallback(callback: () => unknown): this {
+		this.closeCallback = callback;
+		return this;
+	}
+	onHistoryBack() {
+		this.close();
+	}
+	setContent(content: string | DocumentFragment): this {
+		this.contentEl.replaceChildren(content);
+		return this;
+	}
+	app: Obsidian.App;
 	containerEl: HTMLElement;
 	modalEl: HTMLElement;
 	contentEl: HTMLElement;
 	titleEl: HTMLElement;
 
-	constructor(app: App) {
+	constructor(app: Obsidian.App) {
 		this.app = app;
 		this.containerEl = div("modal-container");
 		this.modalEl = div("modal");
@@ -1246,6 +1593,7 @@ export class Modal {
 
 	close(): void {
 		this.onClose();
+		this.closeCallback?.();
 		this.containerEl.remove();
 	}
 
@@ -1265,7 +1613,9 @@ export class ConfirmationButton extends ButtonComponent {
 	static create(modal: ConfirmationModal): ConfirmationButton {
 		return new ConfirmationButton(modal);
 	}
-	private constructor(private readonly modal: ConfirmationModal) {
+	private constructor(
+		private readonly modal: ConfirmationModal = new ConfirmationModal(new App()),
+	) {
 		super(modal.buttonContainerEl);
 		this.buttonEl.addEventListener("click", async (evt) => {
 			if (!this.handler || !(await this.handler(evt))) this.modal.close();
@@ -1292,7 +1642,7 @@ export class ConfirmationButton extends ButtonComponent {
 export class ConfirmationModal extends Modal {
 	buttonContainerEl = div("modal-button-container");
 	initialFocus?: HTMLButtonElement;
-	constructor(app: App) {
+	constructor(app: Obsidian.App) {
 		super(app);
 		const close = div("modal-header-button mod-raised clickable-icon");
 		setIcon(close, "x");
@@ -1328,19 +1678,14 @@ export class ConfirmationModal extends Modal {
 	}
 }
 
-export interface FuzzyMatch<T> {
-	item: T;
-	match: { score: number; matches: Array<[number, number]> };
-}
-
 export class SuggestModal<T = unknown> extends Modal {
 	inputEl: HTMLInputElement;
 	resultContainerEl: HTMLElement;
 	limit = 0;
 	emptyStateText = "";
-	chooser: { values: Array<FuzzyMatch<T>>; selectedItem: number };
+	chooser: { values: Array<T>; selectedItem: number };
 
-	constructor(app: App) {
+	constructor(app: Obsidian.App) {
 		super(app);
 		this.inputEl = document.createElement("input");
 		this.resultContainerEl = document.createElement("div");
@@ -1353,22 +1698,29 @@ export class SuggestModal<T = unknown> extends Modal {
 		this.inputEl.placeholder = placeholder;
 	}
 
-	setInstructions(): void {}
+	setInstructions(_instructions: Obsidian.Instruction[]): void {}
+	onNoSuggestion(): void {
+		this.resultContainerEl.textContent = this.emptyStateText;
+	}
+	selectActiveSuggestion(evt: MouseEvent | KeyboardEvent): void {
+		const value = this.chooser.values[this.chooser.selectedItem];
+		if (value !== undefined) this.selectSuggestion(value, evt);
+	}
 
-	getSuggestions(_query: string): Array<FuzzyMatch<T>> {
+	getSuggestions(_query: string): Array<T> {
 		return [];
 	}
 
-	renderSuggestion(_value: FuzzyMatch<T>, _el: HTMLElement): void {}
+	renderSuggestion(_value: T, _el: HTMLElement): void {}
 
-	onChooseSuggestion(_value: FuzzyMatch<T>, _evt: MouseEvent | KeyboardEvent): void {}
+	onChooseSuggestion(_value: T, _evt: MouseEvent | KeyboardEvent): void {}
 
-	selectSuggestion(value: FuzzyMatch<T>, evt: MouseEvent | KeyboardEvent): void {
+	selectSuggestion(value: T, evt: MouseEvent | KeyboardEvent): void {
 		this.onChooseSuggestion(value, evt);
 	}
 }
 
-export class FuzzySuggestModal<T = unknown> extends SuggestModal<T> {
+export class FuzzySuggestModal<T = unknown> extends SuggestModal<Obsidian.FuzzyMatch<T>> {
 	getItems(): T[] {
 		return [];
 	}
@@ -1382,7 +1734,7 @@ export class FuzzySuggestModal<T = unknown> extends SuggestModal<T> {
 	// Graded scoring standing in for Obsidian's fuzzy matcher: exact match beats
 	// prefix beats substring. An empty query keeps every item (score 0). This is
 	// NOT subsequence fuzzy matching; assert real ranking in live e2e tests.
-	override getSuggestions(query: string): Array<FuzzyMatch<T>> {
+	override getSuggestions(query: string): Array<Obsidian.FuzzyMatch<T>> {
 		const normalizedQuery = query.toLowerCase();
 
 		const suggestions = this.getItems()
@@ -1406,20 +1758,34 @@ export class FuzzySuggestModal<T = unknown> extends SuggestModal<T> {
 		return suggestions;
 	}
 
-	override renderSuggestion(value: FuzzyMatch<T>, el: HTMLElement): void {
+	override renderSuggestion(value: Obsidian.FuzzyMatch<T>, el: HTMLElement): void {
 		el.textContent = this.getItemText(value.item);
 	}
 
-	override onChooseSuggestion(value: FuzzyMatch<T>, evt: MouseEvent | KeyboardEvent): void {
+	override onChooseSuggestion(
+		value: Obsidian.FuzzyMatch<T>,
+		evt: MouseEvent | KeyboardEvent,
+	): void {
 		this.onChooseItem(value.item, evt);
 	}
 }
 
+// The protected hooks are nominal. Inherit their identity from the types-only
+// API while implementing the class locally.
+// oxlint-disable-next-line typescript/no-unsafe-declaration-merging
+export interface AbstractInputSuggest<T> extends Obsidian.AbstractInputSuggest<T> {}
+// oxlint-disable-next-line typescript/no-unsafe-declaration-merging
 export class AbstractInputSuggest<T = unknown> {
-	app: App;
-	inputEl: HTMLInputElement;
+	scope = new Scope();
+	limit = 0;
+	onHistoryBack() {
+		this.close();
+	}
+	open(): void {}
+	app: Obsidian.App;
+	inputEl: HTMLInputElement | HTMLDivElement;
 
-	constructor(app: App, inputEl: HTMLInputElement) {
+	constructor(app: Obsidian.App, inputEl: HTMLInputElement | HTMLDivElement) {
 		this.app = app;
 		this.inputEl = inputEl;
 	}
@@ -1436,7 +1802,13 @@ export class AbstractInputSuggest<T = unknown> {
 		return this;
 	}
 
-	setValue(_value: string): void {}
+	setValue(value: string): void {
+		if ("value" in this.inputEl) this.inputEl.value = value;
+		else this.inputEl.textContent = value;
+	}
+	getValue(): string {
+		return "value" in this.inputEl ? this.inputEl.value : (this.inputEl.textContent ?? "");
+	}
 
 	close(): void {}
 }
@@ -1461,9 +1833,9 @@ export class Notice {
 
 	message: string;
 	timeout?: number | undefined;
-	noticeEl?: HTMLElement;
-	containerEl?: HTMLElement;
-	messageEl?: HTMLElement;
+	noticeEl!: HTMLElement;
+	containerEl!: HTMLElement;
+	messageEl!: HTMLElement;
 
 	// DOM nodes are built only when a document exists, so node-environment tests
 	// (metaedit) can construct a Notice while jsdom tests still get messageEl.
@@ -1490,20 +1862,20 @@ export class Notice {
 }
 
 export class Scope {
-	callbacks = new Map<string, (event: unknown) => unknown>();
-
-	register(_hotkeys: unknown, key: unknown, callback?: (event: unknown) => unknown): void {
-		if (typeof key === "string" && typeof callback === "function") {
-			this.callbacks.set(key, callback);
-		} else if (typeof key === "function") {
-			this.callbacks.set("", key as (event: unknown) => unknown);
-		}
+	callbacks = new Map<string, Obsidian.KeymapEventListener>();
+	register(
+		modifiers: Obsidian.Modifier[] | null,
+		key: string | null,
+		callback: Obsidian.KeymapEventListener,
+	): Obsidian.KeymapEventHandler {
+		this.callbacks.set(key ?? "", callback);
+		return { scope: this, key, modifiers: modifiers?.join(",") ?? null };
 	}
-
-	unregister(): void {}
-
-	trigger(key: string, event: unknown = { isComposing: false }): unknown {
-		return this.callbacks.get(key)?.(event);
+	unregister(handler: Obsidian.KeymapEventHandler) {
+		this.callbacks.delete(handler.key ?? "");
+	}
+	trigger(key: string, event: KeyboardEvent = new KeyboardEvent("keydown", { key })): unknown {
+		return this.callbacks.get(key)?.(event, { key, vkey: key, modifiers: null });
 	}
 }
 
@@ -1511,33 +1883,75 @@ export class MenuItem {
 	title = "";
 	icon = "";
 	disabled = false;
-	clickHandler: (() => void) | null = null;
-
-	setTitle(title: string): this {
-		this.title = title;
+	warning = false;
+	isLabel = false;
+	setWarning(warning: boolean): this {
+		this.warning = warning;
 		return this;
 	}
-	setIcon(icon: string): this {
-		this.icon = icon;
+	setIsLabel(label: boolean): this {
+		this.isLabel = label;
+		return this;
+	}
+	clickHandler: ((evt: MouseEvent | KeyboardEvent) => unknown) | null = null;
+
+	setTitle(title: string | DocumentFragment): this {
+		this.title = typeof title === "string" ? title : (title.textContent ?? "");
+		return this;
+	}
+	setIcon(icon: string | null): this {
+		this.icon = icon ?? "";
 		return this;
 	}
 	setDisabled(disabled: boolean): this {
 		this.disabled = disabled;
 		return this;
 	}
-	setChecked(): this {
+	checked: boolean | null = null;
+	section = "";
+	setChecked(checked: boolean | null = null): this {
+		this.checked = checked;
 		return this;
 	}
-	setSection(): this {
+	setSection(section = ""): this {
+		this.section = section;
 		return this;
 	}
-	onClick(handler: () => void): this {
+	onClick(handler: (evt: MouseEvent | KeyboardEvent) => unknown): this {
 		this.clickHandler = handler;
 		return this;
 	}
 }
 
-export class Menu {
+export class Menu extends Component {
+	static forEvent(_evt: MouseEvent) {
+		return new Menu();
+	}
+	private onHideCallbacks: (() => unknown)[] = [];
+	noIcon = false;
+	useNativeMenu = false;
+	parentEl?: HTMLElement;
+	setNoIcon(): this {
+		this.noIcon = true;
+		return this;
+	}
+	setUseNativeMenu(native: boolean): this {
+		this.useNativeMenu = native;
+		return this;
+	}
+	setParentElement(el: HTMLElement): this {
+		this.parentEl = el;
+		return this;
+	}
+	onHistoryBack() {
+		this.hide();
+	}
+	close() {
+		this.hide();
+	}
+	onHide(callback: () => unknown) {
+		this.onHideCallbacks.push(callback);
+	}
 	// Records how the menu was shown so tests can assert the keyboard vs mouse path.
 	static lastShown: Menu | null = null;
 	items: MenuItem[] = [];
@@ -1563,6 +1977,8 @@ export class Menu {
 		return this;
 	}
 	hide(): this {
+		if (Menu.lastShown === this) Menu.lastShown = null;
+		for (const cb of this.onHideCallbacks.splice(0)) cb();
 		return this;
 	}
 }
@@ -1571,8 +1987,14 @@ export class Menu {
 /* Rendering & networking                                                     */
 /* -------------------------------------------------------------------------- */
 
-export const MarkdownRenderer = {
-	async render(
+export abstract class MarkdownRenderer extends Component {
+	abstract get file(): Obsidian.TFile;
+	override app = new App();
+	hoverPopover = null;
+	constructor(public containerEl: HTMLElement) {
+		super();
+	}
+	static async render(
 		_app: unknown,
 		source: string,
 		el: HTMLElement,
@@ -1580,11 +2002,11 @@ export const MarkdownRenderer = {
 		component: unknown,
 	): Promise<void> {
 		await MarkdownRenderer.renderMarkdown(source, el, sourcePath, component);
-	},
+	}
 
 	// Renders **bold** spans only; everything else is emitted as text. Enough to
 	// assert that bold markup produced <strong> nodes.
-	async renderMarkdown(
+	static async renderMarkdown(
 		source: string,
 		el: HTMLElement,
 		_sourcePath: string,
@@ -1608,36 +2030,37 @@ export const MarkdownRenderer = {
 		if (cursor < source.length) {
 			el.appendChild(document.createTextNode(source.slice(cursor)));
 		}
-	},
-};
-
-export const htmlToMarkdown = (html: string): string => html;
-
-export interface RequestUrlParam {
-	url: string;
-	method?: string;
-	headers?: Record<string, string>;
-	body?: string | ArrayBuffer;
-	throw?: boolean;
+	}
 }
+export const htmlToMarkdown: typeof Obsidian.htmlToMarkdown = (html) =>
+	typeof html === "string" ? html : (html.textContent ?? "");
 
-export interface RequestUrlResponse {
-	status: number;
-	headers: Record<string, string>;
-	arrayBuffer: ArrayBuffer;
-	text: string;
-	readonly json: unknown;
-}
-
-// fetch-backed, with the faithful RequestUrlResponse shape: `json` is a lazily
+// fetch-backed, with the faithful Obsidian.RequestUrlResponse shape: `json` is a lazily
 // evaluated PROPERTY (getter over the already-read body), not a method, matching
 // the real API so `response.json` works and `vi.mock` overrides stay realistic.
-export async function requestUrl(request: string | RequestUrlParam): Promise<RequestUrlResponse> {
+export function requestUrl(
+	request: string | Obsidian.RequestUrlParam,
+): Obsidian.RequestUrlResponsePromise {
+	const pending = fetchResponse(request);
+	return Object.defineProperties(pending, {
+		json: { get: () => pending.then((r) => r.json) },
+		text: { get: () => pending.then((r) => r.text) },
+		arrayBuffer: { get: () => pending.then((r) => r.arrayBuffer) },
+	}) as Obsidian.RequestUrlResponsePromise;
+}
+
+async function fetchResponse(
+	request: string | Obsidian.RequestUrlParam,
+): Promise<Obsidian.RequestUrlResponse> {
 	const {
 		url,
 		throw: throwOnError,
+		contentType,
 		...init
 	} = typeof request === "string" ? { url: request } : request;
+	if (contentType && !new Headers(init.headers).has("Content-Type")) {
+		init.headers = { ...init.headers, "Content-Type": contentType };
+	}
 	const response = await fetch(url, init);
 	const headers = Object.fromEntries(response.headers);
 	if (response.status >= 400 && throwOnError !== false) {
@@ -1673,91 +2096,6 @@ export function arrayBufferToBase64(buffer: ArrayBuffer): string {
 export function getLinkpath(linktext: string): string {
 	const hashIndex = linktext.indexOf("#");
 	return hashIndex === -1 ? linktext : linktext.slice(0, hashIndex);
-}
-
-export interface FrontMatterInfo {
-	exists: boolean;
-	frontmatter: string;
-	from: number;
-	to: number;
-	contentStart: number;
-}
-
-// The opening `---` must be at offset 0 and the block closes with a `---` line.
-// `frontmatter` is the text between the fences. Handles a closing fence at EOF
-// without a trailing newline.
-export function getFrontMatterInfo(content: string): FrontMatterInfo {
-	const none: FrontMatterInfo = {
-		exists: false,
-		frontmatter: "",
-		from: 0,
-		to: 0,
-		contentStart: 0,
-	};
-
-	const open = /^---(\r?\n)/.exec(content);
-	if (!open) return none;
-	const from = open[0].length;
-
-	const close = /---(\r?\n|$)/g;
-	close.lastIndex = from;
-	let match = close.exec(content);
-	while (match && content.charAt(match.index - 1) !== "\n") {
-		match = close.exec(content);
-	}
-	if (!match) return none;
-
-	return {
-		exists: true,
-		frontmatter: content.slice(from, match.index),
-		from,
-		to: match.index,
-		contentStart: close.lastIndex,
-	};
-}
-
-// Minimal YAML: flat `key: value` pairs with scalar values, inline arrays
-// ([a, b]), simple block lists, quoted strings, numbers, booleans and null.
-// NOT a full parser -- assert real YAML semantics in live e2e tests.
-export function parseYaml(yaml: string): Record<string, unknown> {
-	const result: Record<string, unknown> = {};
-	const lines = yaml.split(/\r?\n/);
-	let currentKey: string | null = null;
-
-	const parseScalar = (raw: string): unknown => {
-		const value = raw.trim();
-		if (value === "") return null;
-		if (value === "true") return true;
-		if (value === "false") return false;
-		if (value === "null" || value === "~") return null;
-		if (/^-?\d+(\.\d+)?$/.test(value)) return Number(value);
-		if (/^\[.*\]$/.test(value)) {
-			const inner = value.slice(1, -1).trim();
-			return inner === "" ? [] : inner.split(",").map((item) => parseScalar(item));
-		}
-		if (/^(['"]).*\1$/.test(value)) return value.slice(1, -1);
-		return value;
-	};
-
-	for (const line of lines) {
-		if (!line.trim() || line.trim().startsWith("#")) continue;
-
-		const listMatch = /^\s+-\s*(.*)$/.exec(line);
-		if (listMatch && currentKey) {
-			if (!Array.isArray(result[currentKey])) result[currentKey] = [];
-			(result[currentKey] as unknown[]).push(parseScalar(listMatch[1] ?? ""));
-			continue;
-		}
-
-		const kvMatch = /^([^:\s][^:]*):\s*(.*)$/.exec(line);
-		if (kvMatch) {
-			const key = (kvMatch[1] ?? "").trim();
-			currentKey = key;
-			result[key] = (kvMatch[2] ?? "").trim() === "" ? null : parseScalar(kvMatch[2] ?? "");
-		}
-	}
-
-	return result;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1857,6 +2195,7 @@ export const Platform = {
 	isIosApp: false,
 	isAndroidApp: false,
 	isSafari: false,
+	resourcePathPrefix: "app://local/",
 };
 
 export async function loadPixi(): Promise<any> {
@@ -1865,29 +2204,6 @@ export async function loadPixi(): Promise<any> {
 	};
 	return (host.PIXI ??= {});
 }
-export type FrontmatterValue =
-	| string
-	| number
-	| boolean
-	| undefined
-	| null
-	| { [key: string]: FrontmatterValue }
-	| FrontmatterValue[];
-export type BasesConfigFileFilter =
-	| string
-	| { and: BasesConfigFileFilter[] }
-	| { or: BasesConfigFileFilter[] }
-	| { not: BasesConfigFileFilter[] };
-export interface BasesConfigFileView {
-	type: string;
-	name: string;
-	filters?: BasesConfigFileFilter;
-	groupBy?: object;
-	groupOrder?: FrontmatterValue[];
-	order?: string[];
-	summaries?: Record<string, string>;
-}
-
 /* -------------------------------------------------------------------------- */
 /* Default export mirror                                                      */
 /* -------------------------------------------------------------------------- */

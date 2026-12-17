@@ -39,7 +39,7 @@ it("runs a plugin against packed Node services and the 1.16 CLI and menu contrac
 	expect(app.secretStorage).toBeInstanceOf(SecretStorage);
 	expect(app.secretStorage).toBeInstanceOf(Events);
 	app.secretStorage.on("changed", () => writes.push(...app.secretStorage.listSecrets()));
-	register(plugin as unknown as Plugin);
+	register(plugin);
 	expect(writes).toEqual(["demo"]);
 	const command = app.cliHandlers.get("demo:note")!;
 	const path = await command.handler({ name: "Inbox/Sample" });

@@ -32,7 +32,9 @@ pnpm add -D obsidian-test-kit
 ```
 
 Requires Node.js 22 or newer. The stub and setup entries have no runtime
-dependencies. Only `obsidian-test-kit/matchers` needs the optional peers.
+dependencies. TypeScript users need `obsidian@1.16.0` or later for the API
+declarations. Keep the alias in Vitest so TypeScript can resolve the actual
+`obsidian` declarations. The pack step bundles YAML and Moment into the kit.
 For Vitest 5, install `@testing-library/jest-dom@8` and `@testing-library/dom@10`
 alongside Vitest.
 
@@ -154,7 +156,12 @@ class FilePicker extends FuzzySuggestModal<string> {
 
 ## Testing Obsidian 1.11 to 1.16 plugins
 
-The stub exposes two registries for tests. A plugin's `settingTabs` contains
+Call `plugin.load()` to run `onload()` and load child components. Commands
+registered with `addCommand` run through `app.commands.executeCommandById("plugin-id:command-id")`.
+The registry supports global callbacks and check callbacks. Call `plugin.unload()`
+to release commands, child components, registered listeners and intervals.
+
+A plugin's `settingTabs` contains
 the tabs passed to `addSettingTab`. The app's `cliHandlers` maps each command ID
 to its description, flags and handler. Call the handler directly with parsed
 CLI data. It returns a string or a promise, and errors propagate to the caller.
@@ -183,10 +190,22 @@ store only a key. Seed values with `app.secretStorage.setSecret("key", "value")`
 and listen for `"changed"` on the store. A confirmation button closes its
 modal after the handler resolves unless the result is truthy.
 
-The vault and its adapter share in-memory bytes. New notes start empty and
-use the explicit parent, a known source folder or the root. The kit does not
-read desktop templates or preferences. Use `new TExternalFile(path, realPath)`
-to supply an external fixture without touching disk. `loadPixi()` returns the
+The vault, adapter and metadata cache share the same in-memory bytes. Seed
+notes with `await app.vault.create("note.md", "Body")` or use `createBinary`.
+Constructing a `TFile` only creates a path handle. Reads, edits, appends and
+frontmatter changes reject missing files. Creating a duplicate also rejects.
+New notes use the explicit parent, a known source folder or the root.
+Seed external fixtures using `vault.adapter.writeBinary(file.getRealPath(), bytes)`
+with a `TExternalFile` and an absolute path. No files are read from disk.
+
+`app.fileManager.processFrontMatter` parses the note's YAML mapping, applies
+a synchronous edit and rewrites the block, preserving the Markdown body.
+A failed edit leaves the bytes unchanged. YAML formatting and comments can
+change. Removing the last key removes the block. Read fresh snapshots with
+`app.metadataCache.getFileCache(file)` or `getCache(path)`. A missing entry
+returns `null`.
+
+`loadPixi()` returns the
 existing global PIXI object or installs an empty one for tests to populate.
 Bases `groupOrder` is a configuration type. The kit does not run Bases queries.
 
@@ -203,16 +222,11 @@ than compared to a live import.
   `setTooltip`, `Notice`, `Modal` open/close lifecycle and `TFile` path parsing.
   `debounce` keeps the latest arguments and the original deadline unless
   `resetTimer` is true. Chain calls with `.cancel()` or flush with `.run()`.
-  Awaited `requestUrl` responses expose a lazy `json` property. HTTP status
-  codes of 400 or higher reject unless you pass `throw: false`.
-- **Simplified** (enough for common cases, not spec-complete): `parseYaml`
-  (flat scalars, inline arrays, block lists, quoted strings, numbers, booleans,
-  null - not a full YAML parser); `moment` (a handful of tokens and chainable
-  methods, UTC formatting); `MarkdownRenderer` (renders `**bold**` only).
-  `app.fileManager.processFrontMatter` commits synchronous edits in memory
-  by file path. A thrown error discards the edit. Read snapshots through
-  `app.metadataCache.getFileCache(file)` or `getCache(path)`. This does not
-  rewrite vault Markdown. Settings pages, groups, search fields and extra
+  `requestUrl` supports `contentType` and promise properties `.json`, `.text`
+  and `.arrayBuffer` backed by one fetch. Awaited responses expose lazy JSON.
+  HTTP status codes of 400 or higher reject unless you pass `throw: false`.
+- **Simplified**: `moment()` defaults to UTC and `YYYY-MM-DD` formatting.
+  `MarkdownRenderer` renders `**bold**` only. Settings pages, groups, search fields and extra
   buttons support DOM interaction. The settings harness models control bindings,
   inline validation and opening pages. File and folder controls use text inputs
   without Obsidian's suggestion engine. The secret picker selects existing keys.
@@ -232,7 +246,11 @@ must stay import-safe without a DOM (no top-level `document`/`window` access, no
 `vi.*` usage), and every `setup/*` installer must stay guarded and idempotent.
 Add a test for any behaviour you change. Run `pnpm test` for the jsdom and node
 projects or `pnpm run release:check` for the full CI sequence, including a
-build and a separate consumer of the packed tarball.
+build and a separate consumer of the packed tarball. `pnpm run typecheck:obsidian`
+checks shared exports against the installed API. The packed consumer repeats the
+check against published declarations. Assignability checks signatures only.
+Desktop-only fields may be absent and unsupported methods such as
+`Workspace.openLinkText` throw until a test supplies an implementation.
 
 ## License
 

@@ -1,0 +1,5 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "paths": { "obsidian-test-kit": ["./src/stub.ts"] } },
+  "include": ["consumer/conformance.ts", "src"]
+}
