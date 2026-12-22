@@ -1,50 +1,44 @@
-# obsidian-test-kit
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/hero-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/readme/hero-light.svg">
+    <img src="docs/readme/hero-light.svg" width="460" alt="obsidian-test-kit">
+  </picture>
+</h1>
 
-A shared, tested stand-in for the `obsidian` API for Vitest unit tests, plus the
-jsdom polyfills Obsidian plugin code expects at runtime. You alias `obsidian` to
-the kit's stub, add its setup to your Vitest config, and your plugin's pure logic
-becomes testable without the Obsidian app - in either a jsdom or a bare `node`
-test environment.
+obsidian-test-kit lets you unit test an [Obsidian](https://obsidian.md) plugin in [Vitest](https://vitest.dev) without opening Obsidian. The `obsidian` npm package contains type declarations and no JavaScript, so a test that loads your plugin fails at `import { Plugin } from "obsidian"`. This kit gives Vitest a tested stand-in to load there, with an in-memory vault behind it, and adds the DOM helpers Obsidian provides at runtime to jsdom.
 
-## Why this exists
-
-Three plugins (QuickAdd, PodNotes, MetaEdit) each grew their own hand-written
-`obsidian` stub and jsdom setup. They drifted, and the drift hid real bugs:
-
-- **`debounce` that never debounced.** One copy returned the function unchanged
-  and ran it synchronously, but the plugin's runtime called `.cancel()` on the
-  result - a method that did not exist on the "immediate" version. The kit ships
-  the timer-backed form with a working `.cancel()`, so a test can prove a pending
-  call is actually dropped.
-- **`normalizePath` that resolved `..`.** One copy collapsed `a/../b` to `b`.
-  Real Obsidian does **not** resolve `.`/`..` segments, so that "helpful"
-  resolution masked genuine path bugs. The kit matches the real behaviour
-  (separator conversion, slash collapsing, edge trimming, NFC) and leaves `..`
-  in place.
-
-Consolidating into one tested package means those semantics are decided once,
-verified once, and shared.
+[Install](#install) · [Quickstart](#quickstart) · [Start with an AI coding agent](#start-with-an-ai-coding-agent) · [API](#api-overview) · [Full docs](https://tools.obsidian.guide/obsidian-test-kit/)
 
 ## Install
 
-```bash
-pnpm add -D obsidian-test-kit
+Run one of these in your plugin's folder.
+
+**npm**
+
+```shell
+npm install -D obsidian-test-kit vitest jsdom obsidian@latest
 ```
 
-Requires Node.js 22 or newer. The stub and setup entries have no runtime
-dependencies. TypeScript users need `obsidian@1.16.0` or later for the API
-declarations. Keep the alias in Vitest so TypeScript can resolve the actual
-`obsidian` declarations. The pack step bundles YAML and Moment into the kit.
-For Vitest 5, install `@testing-library/jest-dom@8` and `@testing-library/dom@10`
-alongside Vitest.
+**pnpm**
+
+```shell
+pnpm add -D obsidian-test-kit vitest jsdom obsidian@latest
+```
+
+**bun**
+
+```shell
+bun add -d obsidian-test-kit vitest jsdom obsidian@latest
+```
+
+You need Node.js 22 or later. The kit's types build on the `obsidian` declarations, version 1.16.0 or later. It has no runtime dependencies of its own.
 
 ## Quickstart
 
-### 1. Alias `obsidian` to the stub
+### 1. Point `obsidian` at the kit
 
-The recommended pattern is a small local re-export file you alias to `obsidian`.
-It gives you one place to add repo-only additions later (see
-[Extending](#extending)).
+Re-export the kit from a file in your repo. If your plugin ever needs an export the kit lacks, you add it here.
 
 ```ts
 // tests/obsidian.ts
@@ -52,19 +46,17 @@ export * from "obsidian-test-kit/stub";
 export { default } from "obsidian-test-kit/stub";
 ```
 
-### 2. Point Vitest at it
-
-**jsdom consumer** (component/DOM tests):
+Then alias `obsidian` to that file in Vitest. Leave `tsconfig.json` and your bundler alone, so TypeScript keeps checking against Obsidian's own declarations.
 
 ```ts
 // vitest.config.ts
-import { defineConfig } from "vitest/config";
 import { fileURLToPath } from "node:url";
+import { defineConfig } from "vitest/config";
 
 export default defineConfig({
 	test: {
 		environment: "jsdom",
-		setupFiles: ["obsidian-test-kit/setup", "obsidian-test-kit/matchers"],
+		setupFiles: ["obsidian-test-kit/setup"],
 		alias: {
 			obsidian: fileURLToPath(new URL("./tests/obsidian.ts", import.meta.url)),
 		},
@@ -72,186 +64,281 @@ export default defineConfig({
 });
 ```
 
-**node consumer** (pure-logic tests, no DOM):
+If your tests never touch the DOM, use `environment: "node"` and drop `setupFiles`. The stub reads neither `document` nor `window` when it is imported.
+
+### 2. Test your plugin
+
+Here is a small plugin with one command.
 
 ```ts
-// vitest.config.ts
-import { defineConfig } from "vitest/config";
-import { fileURLToPath } from "node:url";
+// src/main.ts
+import { Notice, Plugin } from "obsidian";
 
-export default defineConfig({
-	test: {
-		environment: "node",
-		// No setup/matchers: those need a DOM. The stub is import-safe without one.
-		alias: {
-			obsidian: fileURLToPath(new URL("./tests/obsidian.ts", import.meta.url)),
-		},
-	},
-});
-```
-
-The stub entry never touches `document`/`window` at import time, so it loads
-cleanly under `environment: "node"`. DOM-backed classes (`Modal`, components)
-only build nodes when you actually construct them.
-
-## Entry points
-
-| Entry                             | Purpose                                                                 | Environment  |
-| --------------------------------- | ----------------------------------------------------------------------- | ------------ |
-| `obsidian-test-kit/stub`          | The `obsidian` module stand-in. Pure named exports, DOM-free at import. | node + jsdom |
-| `obsidian-test-kit/setup`         | jsdom polyfills barrel (DOM helpers, moment, globals, WAAPI).           | jsdom        |
-| `obsidian-test-kit/setup/dom`     | Element-prototype helpers only (`createEl`, `addClass`, ...).           | jsdom        |
-| `obsidian-test-kit/setup/moment`  | Installs the moment factory on `window.moment`.                         | jsdom        |
-| `obsidian-test-kit/setup/globals` | `activeWindow`/`activeDocument`, localStorage, IntersectionObserver.    | jsdom        |
-| `obsidian-test-kit/setup/waapi`   | `Element.prototype.animate` stub for Svelte transitions.                | jsdom        |
-| `obsidian-test-kit/matchers`      | Registers `@testing-library/jest-dom` matchers on `expect`.             | jsdom        |
-
-The default import (`obsidian-test-kit`) resolves to the stub as well.
-
-Every `setup/*` installer is guarded and idempotent: it skips a helper that
-already exists and survives a double-import, so a test can install its own
-override and win.
-
-## Extending
-
-**Local re-export** - add repo-specific exports alongside the kit's:
-
-```ts
-// tests/obsidian.ts
-export * from "obsidian-test-kit/stub";
-export { default } from "obsidian-test-kit/stub";
-
-// Something only your plugin needs:
-export class MyPluginSpecificThing {}
-```
-
-**Per-test override with `vi.mock`** - keep the real stub but swap one export:
-
-```ts
-import { vi } from "vitest";
-
-vi.mock("obsidian", async () => {
-	const actual = await vi.importActual<typeof import("obsidian")>("obsidian");
-	return {
-		...actual,
-		requestUrl: vi.fn(async () => ({ status: 200, json: { ok: true } })),
-	};
-});
-```
-
-**Subclass** - the modals and components are real classes, so extend them:
-
-```ts
-import { FuzzySuggestModal } from "obsidian";
-
-class FilePicker extends FuzzySuggestModal<string> {
-	getItems() {
-		return ["a.md", "b.md"];
+export default class InboxPlugin extends Plugin {
+	onload() {
+		this.addCommand({
+			id: "capture",
+			name: "Capture task",
+			callback: () => this.capture(),
+		});
 	}
-	getItemText(item: string) {
-		return item;
+
+	async capture() {
+		const inbox = this.app.vault.getFileByPath("Inbox.md");
+		if (!inbox) {
+			new Notice("Inbox.md not found");
+			return;
+		}
+		await this.app.vault.append(inbox, "- [ ] New task\n");
+		new Notice("Task captured");
 	}
 }
 ```
 
-## Testing Obsidian 1.11 to 1.16 plugins
-
-Call `plugin.load()` to run `onload()` and load child components. Commands
-registered with `addCommand` run through `app.commands.executeCommandById("plugin-id:command-id")`.
-The registry supports global callbacks and check callbacks. Call `plugin.unload()`
-to release commands, child components, registered listeners and intervals.
-
-A plugin's `settingTabs` contains
-the tabs passed to `addSettingTab`. The app's `cliHandlers` maps each command ID
-to its description, flags and handler. Call the handler directly with parsed
-CLI data. It returns a string or a promise, and errors propagate to the caller.
+The test loads the plugin, runs the command by its ID and reads the note back.
 
 ```ts
-import { App, Plugin } from "obsidian-test-kit";
+// tests/main.test.ts
+import { App, Notice } from "obsidian-test-kit";
+import { afterEach, expect, test, vi } from "vitest";
+import InboxPlugin from "../src/main";
 
-const app = new App();
-const plugin = new Plugin(app);
-plugin.registerCliHandler("example:new", "Create a note", null, async () => {
-	const note = await app.fileManager.createNewNote();
-	return note.path;
+const manifest = {
+	id: "inbox",
+	name: "Inbox",
+	author: "You",
+	version: "1.0.0",
+	minAppVersion: "1.0.0",
+	description: "Capture tasks to a note.",
+};
+
+afterEach(() => Notice.reset());
+
+test("the capture command adds a task to the inbox", async () => {
+	const app = new App();
+	const inbox = await app.vault.create("Inbox.md", "# Inbox\n");
+	const plugin = new InboxPlugin(app, manifest);
+	plugin.load();
+
+	app.commands.executeCommandById("inbox:capture");
+
+	await vi.waitFor(() => expect(Notice.messages).toEqual(["Task captured"]));
+	expect(await app.vault.read(inbox)).toBe("# Inbox\n- [ ] New task\n");
+	plugin.unload();
 });
-
-const command = app.cliHandlers.get("example:new")!;
-expect(await command.handler({})).toBe("Untitled.md");
-plugin.unload();
-expect(app.cliHandlers.has("example:new")).toBe(false);
 ```
 
-In jsdom, call `plugin.settingTabs[0]!.show()` to render definitions or fall
-back to the plugin's imperative `display()`. Initialize `plugin.settings` before
-using the default control bindings. They save an in-memory snapshot through
-`saveData`. Override the tab's value methods for custom storage. Secret controls
-store only a key. Seed values with `app.secretStorage.setSecret("key", "value")`
-and listen for `"changed"` on the store. A confirmation button closes its
-modal after the handler resolves unless the result is truthy.
+Import `App` and `Notice` from `obsidian-test-kit` in tests. They are the same classes your plugin gets from `obsidian`, with types for test helpers such as `app.commands` and `Notice.messages`.
 
-The vault, adapter and metadata cache share the same in-memory bytes. Seed
-notes with `await app.vault.create("note.md", "Body")` or use `createBinary`.
-Constructing a `TFile` only creates a path handle. Reads, edits, appends and
-frontmatter changes reject missing files. Creating a duplicate also rejects.
-New notes use the explicit parent, a known source folder or the root.
-Seed external fixtures using `vault.adapter.writeBinary(file.getRealPath(), bytes)`
-with a `TExternalFile` and an absolute path. No files are read from disk.
+### 3. Run it
 
-`app.fileManager.processFrontMatter` parses the note's YAML mapping, applies
-a synchronous edit and rewrites the block, preserving the Markdown body.
-A failed edit leaves the bytes unchanged. YAML formatting and comments can
-change. Removing the last key removes the block. Read fresh snapshots with
-`app.metadataCache.getFileCache(file)` or `getCache(path)`. A missing entry
-returns `null`.
+```shell
+npx vitest run
+```
 
-`loadPixi()` returns the
-existing global PIXI object or installs an empty one for tests to populate.
-Bases `groupOrder` is a configuration type. The kit does not run Bases queries.
+With pnpm, use `pnpm exec vitest run`. With Bun, use `bunx vitest run`, because `bun test` starts Bun's own test runner and ignores the alias.
 
-## Fidelity notes
+## How it works
 
-The kit aims for behaviour faithful enough to test plugin logic, not to
-reimplement Obsidian. Because the real `obsidian` npm package is types-only (it
-ships `obsidian.d.ts` with an empty `main` and no JS to import in Node), the pure
-helpers are pinned against golden values documenting real-app behaviour rather
-than compared to a live import.
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/architecture-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/readme/architecture-light.svg">
+    <img src="docs/readme/architecture-light.svg" width="560" alt="Your plugin imports from obsidian. A Vitest alias sends that import to obsidian-test-kit, which provides Vault, MetadataCache, Workspace, Component, Modal and Setting in memory. Your tests run in milliseconds and Obsidian never opens.">
+  </picture>
+</p>
 
-- **Faithful** (matches real Obsidian; golden-value tested): `normalizePath`,
-  `getFrontMatterInfo`, `getLinkpath`, `arrayBufferToBase64`, `setIcon`,
-  `setTooltip`, `Notice`, `Modal` open/close lifecycle and `TFile` path parsing.
-  `debounce` keeps the latest arguments and the original deadline unless
-  `resetTimer` is true. Chain calls with `.cancel()` or flush with `.run()`.
-  `requestUrl` supports `contentType` and promise properties `.json`, `.text`
-  and `.arrayBuffer` backed by one fetch. Awaited responses expose lazy JSON.
-  HTTP status codes of 400 or higher reject unless you pass `throw: false`.
-- **Simplified**: `moment()` defaults to UTC and `YYYY-MM-DD` formatting.
-  `MarkdownRenderer` renders `**bold**` only. Settings pages, groups, search fields and extra
-  buttons support DOM interaction. The settings harness models control bindings,
-  inline validation and opening pages. File and folder controls use text inputs
-  without Obsidian's suggestion engine. The secret picker selects existing keys.
-  Native styling, platform-specific navigation and OS keychains are outside the stub.
-- **Documented divergence**: `prepareFuzzySearch` is a **substring** matcher, not
-  a subsequence fuzzy matcher, and always scores 0. `FuzzySuggestModal` ranks
-  exact > prefix > substring, which is a coarse stand-in for the real fuzzy
-  ranking.
+Your plugin source stays the same. Under Vitest, its `obsidian` import resolves to the kit. `new App()` creates a fresh vault, workspace and metadata cache that share one in-memory store, so frontmatter you write through `app.fileManager` shows up in `app.metadataCache` right away. Nothing is read from or written to disk.
 
-For anything in the "simplified" or "documented divergence" buckets, assert the
-real semantics in a live end-to-end test against Obsidian, not against this stub.
+## Start with an AI coding agent
+
+Paste this into Claude Code, Codex or Cursor from the root of your plugin's repo.
+
+```text
+Set up fast unit tests for this Obsidian plugin with obsidian-test-kit.
+Read https://tools.obsidian.guide/obsidian-test-kit.md first.
+
+Setup
+1. Use the package manager this repo already uses. Install obsidian-test-kit,
+   vitest, jsdom and obsidian@latest as dev dependencies.
+2. Create tests/obsidian.ts that re-exports everything from
+   "obsidian-test-kit/stub", including the default export.
+3. In the Vitest config, set environment to "jsdom", add
+   "obsidian-test-kit/setup" to setupFiles, and alias "obsidian" to
+   tests/obsidian.ts. Extend an existing config instead of replacing it.
+   Do not add the alias to tsconfig.json or the production bundler.
+4. Add a "test" script that runs "vitest run".
+
+Tests
+5. Read the plugin source and pick the three behaviors that would hurt users
+   most if they broke. Tell me which ones and why.
+6. Write one test file per behavior. Create a new App() from
+   "obsidian-test-kit" in each test, seed notes with app.vault.create(), call
+   plugin.load(), and run commands with
+   app.commands.executeCommandById("<plugin-id>:<command-id>").
+7. Assert on results: note contents, frontmatter, saved settings, rendered DOM
+   and Notice.messages. Do not assert that a mock was called when you can
+   check the result itself.
+8. After each test, call plugin.unload() and Notice.reset().
+
+Limits
+- If a call throws "... is unavailable in obsidian-test-kit", assign a small
+  fake to that method in the test. If an export is missing, add it to
+  tests/obsidian.ts. Do not change plugin code to suit the kit.
+- Do not test fuzzy match ranking or full Markdown rendering here. The kit
+  simplifies both.
+
+Before you finish, break the code behind each test, confirm that the test
+fails, and restore the code. Then run the full test suite and the type
+checker, and show me the output of both.
+```
+
+## More examples
+
+### Edit frontmatter
+
+```ts
+// tests/frontmatter.test.ts
+import { App } from "obsidian-test-kit";
+import { expect, test } from "vitest";
+
+test("marks a note as done and keeps its body", async () => {
+	const app = new App();
+	const note = await app.vault.create("Note.md", "---\ntags: [daily]\n---\nBody");
+
+	await app.fileManager.processFrontMatter(note, (frontmatter) => {
+		frontmatter.status = "done";
+	});
+
+	expect(app.metadataCache.getFileCache(note)?.frontmatter).toEqual({
+		tags: ["daily"],
+		status: "done",
+	});
+	expect(await app.vault.read(note)).toMatch(/\nBody$/);
+});
+```
+
+### Test a settings tab
+
+`Setting` and its controls build DOM nodes in jsdom, so you can type into an input and check what the plugin saved.
+
+```ts
+// tests/settings.test.ts
+import { App, Plugin, PluginSettingTab, Setting } from "obsidian-test-kit";
+import { expect, test } from "vitest";
+
+class FolderTab extends PluginSettingTab {
+	override display() {
+		new Setting(this.containerEl)
+			.setName("Folder")
+			.addText((text) => text.onChange((folder) => this.plugin?.saveData({ folder })));
+	}
+}
+
+test("saves the folder as you type", async () => {
+	const plugin = new Plugin(new App());
+	const tab = new FolderTab(plugin.app, plugin);
+	tab.display();
+
+	const input = tab.containerEl.querySelector("input")!;
+	input.value = "Projects";
+	input.dispatchEvent(new Event("input"));
+
+	expect(await plugin.loadData()).toEqual({ folder: "Projects" });
+});
+```
+
+The [full docs](https://tools.obsidian.guide/obsidian-test-kit/) also cover declarative settings, secrets and CLI handlers.
+
+### Replace one export
+
+Use `vi.mock` to swap a single export, such as `requestUrl`, and keep the rest of the kit.
+
+```ts
+// tests/request.test.ts
+import { requestUrl } from "obsidian";
+import { expect, test, vi } from "vitest";
+
+vi.mock("obsidian", async (importOriginal) => ({
+	...(await importOriginal<typeof import("obsidian")>()),
+	requestUrl: vi.fn(async () => ({ status: 200, json: { ok: true } })),
+}));
+
+test("uses the canned response", async () => {
+	const response = await requestUrl("https://example.com/api");
+	expect(response.json).toEqual({ ok: true });
+});
+```
+
+## API overview
+
+### Entry points
+
+| Import                            | What it does                                                                                     | Environment   |
+| --------------------------------- | ------------------------------------------------------------------------------------------------ | ------------- |
+| `obsidian-test-kit`               | The `obsidian` stand-in. `obsidian-test-kit/stub` is the same module.                            | node or jsdom |
+| `obsidian-test-kit/setup`         | Installs every polyfill in the four rows below.                                                  | jsdom         |
+| `obsidian-test-kit/setup/dom`     | Element helpers such as `createEl`, `createDiv`, `empty`, `addClass` and `setText`.              | jsdom         |
+| `obsidian-test-kit/setup/moment`  | `window.moment`.                                                                                 | jsdom         |
+| `obsidian-test-kit/setup/globals` | `activeWindow`, `activeDocument`, `localStorage`, `IntersectionObserver` and `scrollIntoView`.   | jsdom         |
+| `obsidian-test-kit/setup/waapi`   | `Element.prototype.animate`, which Svelte transitions call.                                      | jsdom         |
+| `obsidian-test-kit/matchers`      | Registers [jest-dom](https://github.com/testing-library/jest-dom) matchers on Vitest's `expect`. | jsdom         |
+
+Setup skips any helper that already exists, so you can install your own version first. To use the matchers, install `@testing-library/jest-dom` and `@testing-library/dom`, then add `obsidian-test-kit/matchers` to `setupFiles`.
+
+### Exports
+
+| Area              | Exports                                                                                                                                                                                                                    |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| App and lifecycle | `App`, `Plugin`, `Component`, `Events`, `Workspace`, `WorkspaceLeaf`, `SecretStorage`, `Platform`                                                                                                                          |
+| Vault and files   | `Vault`, `FileManager`, `FileSystemAdapter`, `TAbstractFile`, `TFile`, `TFolder`, `TExternalFile`                                                                                                                          |
+| Views             | `View`, `ItemView`, `FileView`, `MarkdownView`, `MarkdownRenderer`                                                                                                                                                         |
+| Modals and menus  | `Modal`, `ConfirmationModal`, `ConfirmationButton`, `SuggestModal`, `FuzzySuggestModal`, `AbstractInputSuggest`, `Notice`, `Menu`, `MenuItem`, `Scope`                                                                     |
+| Settings          | `SettingTab`, `PluginSettingTab`, `Setting`, `SettingGroup`, `SettingPage`                                                                                                                                                 |
+| Setting controls  | `BaseComponent`, `ButtonComponent`, `ExtraButtonComponent`, `ToggleComponent`, `DropdownComponent`, `SliderComponent`, `TextComponent`, `TextAreaComponent`, `SearchComponent`, `SecretComponent`, `DisplayValueComponent` |
+| Functions         | `normalizePath`, `getLinkpath`, `getFrontMatterInfo`, `parseYaml`, `requestUrl`, `debounce`, `moment`, `prepareFuzzySearch`, `htmlToMarkdown`, `arrayBufferToBase64`, `setIcon`, `setTooltip`, `loadPixi`                  |
+
+The metadata cache has no export of its own. Use `app.metadataCache`.
+
+Obsidian's type declarations leave these out, so import their classes from `obsidian-test-kit` when you use them:
+
+- `app.commands.executeCommandById(id)` runs a `callback` or `checkCallback` command. It returns `false` for an unknown ID and does not run `editorCallback` commands.
+- `app.cliHandlers` holds the handlers passed to `registerCliHandler`.
+- `plugin.settingTabs` lists the tabs passed to `addSettingTab`. Call `show()` on one to render it.
+- `Notice.messages` and `Notice.instances` record every notice until you call `Notice.reset()`.
+- `Menu.lastShown` is the menu currently shown, and `menu.items` lists its entries.
+
+## How close it is to Obsidian
+
+Tests pin `normalizePath`, `getFrontMatterInfo`, `getLinkpath`, `arrayBufferToBase64`, `debounce`, `setIcon`, `Notice`, `TFile` path parsing and the `Modal` open and close lifecycle to expected values. For example, `normalizePath` leaves `..` segments in place, as Obsidian does.
+
+Other parts are simpler than the app:
+
+- `app.metadataCache` reads frontmatter. It does not index links, headings or tags in the body.
+- `app.workspace` emits events, but opens no files. `getActiveFile()` and `getActiveViewOfType()` return `null` until you replace them.
+- `moment()` uses UTC and formats as `YYYY-MM-DD` by default.
+- `MarkdownRenderer` renders `**bold**` and leaves everything else as text.
+- `prepareFuzzySearch` matches substrings and always scores 0. `FuzzySuggestModal` ranks exact matches first, then prefixes, then substrings.
+
+Some methods, including `Vault.delete`, `Vault.rename`, `FileManager.trashFile`, `Plugin.registerView` and `Workspace.openLinkText`, throw `<name> is unavailable in obsidian-test-kit`. Assign your own version when a test needs one:
+
+```ts
+app.fileManager.trashFile = vi.fn(async () => {});
+```
+
+When a test depends on behavior the kit simplifies, run it against the app itself. [obsidian-e2e](https://tools.obsidian.guide/obsidian-e2e/) is built for that.
 
 ## Contributing
 
-Issues and PRs welcome. Please keep the two invariants intact: the stub entry
-must stay import-safe without a DOM (no top-level `document`/`window` access, no
-`vi.*` usage), and every `setup/*` installer must stay guarded and idempotent.
-Add a test for any behaviour you change. Run `pnpm test` for the jsdom and node
-projects or `pnpm run release:check` for the full CI sequence, including a
-build and a separate consumer of the packed tarball. `pnpm run typecheck:obsidian`
-checks shared exports against the installed API. The packed consumer repeats the
-check against published declarations. Assignability checks signatures only.
-Desktop-only fields may be absent and unsupported methods such as
-`Workspace.openLinkText` throw until a test supplies an implementation.
+Bug reports and pull requests are welcome. Add a test for any behavior you change, and keep two rules intact:
+
+- The stub must load without a DOM. Do not touch `document` or `window` at the top level, and do not use `vi.*` in it.
+- Every `setup/*` installer must skip helpers that already exist and be safe to run twice.
+
+Run `pnpm test` while you work and `pnpm run release:check` before you open a pull request. The second command matches CI: it checks formatting, lint and types, compares shared exports with Obsidian's declarations, and tests the packed tarball from a separate project.
 
 ## License
 
-MIT (c) Christian B. B. Houmann
+[MIT](LICENSE) © Christian B. B. Houmann. See [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt) for bundled code.
+
+obsidian-test-kit is an independent project, not affiliated with or endorsed by Obsidian.
