@@ -340,5 +340,3 @@ Run `pnpm test` while you work and `pnpm run release:check` before you open a pu
 ## License
 
 [MIT](LICENSE) © Christian B. B. Houmann. See [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt) for bundled code.
-
-obsidian-test-kit is an independent project, not affiliated with or endorsed by Obsidian.
