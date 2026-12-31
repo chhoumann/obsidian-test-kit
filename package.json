@@ -87,8 +87,8 @@
     "moment": "2.31.0",
     "obsidian": "1.16.0",
     "typescript": "^7.1.2",
-    "vite": "npm:@voidzero-dev/vite-plus-core@8.4.4001",
-    "vite-plus": "1.11.1",
+    "vite": "npm:@voidzero-dev/vite-plus-core@8.4.5000",
+    "vite-plus": "1.12.0",
     "vitest": "5.1.2",
     "yaml": "2.9.1"
   },
